@@ -112,8 +112,8 @@ const CSS = `
 .cdx-msg-pending { opacity:.72; }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
-.cdx-msg-actions { display:flex; align-items:center; gap:6px; margin-top:4px; }
-.cdx-msg-fork.cdx-msg-fork { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
+.cdx-msg-actions { display:flex; align-items:center; gap:2px; margin-top:4px; }
+.cdx-msg-action.cdx-msg-action { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-turn-note { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-terminal-wrap { margin-top:8px; min-width:0; }
@@ -215,7 +215,7 @@ const CSS = `
   .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-cwd-chip:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
-  .cdx-msg-fork.cdx-msg-fork:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+  .cdx-msg-action.cdx-msg-action:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
   .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
 }
@@ -255,7 +255,7 @@ const CSS = `
   .cdx-msg-user { margin-top:6px; }
   .cdx-bubble { max-width:88%; }
   .cdx-msg-assistant { margin-top:14px; line-height:23px; }
-  .cdx-msg-fork.cdx-msg-fork { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
+  .cdx-msg-action.cdx-msg-action { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
   .cdx-tool-card { padding:2px 8px; }
   .cdx-tool-sub { max-width:100%; }
   .cdx-composer-wrap { padding:0 6px max(6px, env(safe-area-inset-bottom)); }
@@ -355,6 +355,41 @@ function saveStoredIdList(key, ids) {
 function isToolActivityItem(item) {
   if (!item || typeof item !== 'object') return false
   return !(typeof item.type === 'string' && NON_TOOL_ACTIVITY_TYPES.has(item.type))
+}
+
+const COPY_ERROR_PREFIX = '复制回复失败：'
+
+async function copyTextToClipboard(text) {
+  let clipboardError = null
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return
+    }
+  } catch (error) {
+    clipboardError = error
+  }
+  let textarea = null
+  const previousFocus = typeof document !== 'undefined' ? document.activeElement : null
+  try {
+    textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.top = '-9999px'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    textarea.select()
+    const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+    if (ok) return
+  } catch { /* 落入下方统一错误 */ } finally {
+    if (textarea && textarea.parentNode) textarea.parentNode.removeChild(textarea)
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      try { previousFocus.focus({ preventScroll: true }) } catch { /* 焦点恢复失败忽略 */ }
+    }
+  }
+  throw clipboardError || new Error('浏览器不允许写入剪贴板')
 }
 
 function isAbsoluteCwd(value) {
@@ -1509,6 +1544,10 @@ function CodexPage() {
   const [cwdInitial, setCwdInitial] = useState('')
   const [cwdSaving, setCwdSaving] = useState(false)
   const [cwdError, setCwdError] = useState('')
+  const [copiedResponseKey, setCopiedResponseKey] = useState(null)
+  const copyTimerRef = useRef(null)
+  const copyRequestEpochRef = useRef(0)
+  const copyMountedRef = useRef(true)
   const cwdNotifySeqRef = useRef(0)
   const cwdNotifyRef = useRef({ threadId: null, cwd: '' })
   const [threadActionBusy, setThreadActionBusy] = useState(false)
@@ -1542,6 +1581,13 @@ function CodexPage() {
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
+  }, [])
+  useEffect(() => {
+    copyMountedRef.current = true
+    return () => {
+      copyMountedRef.current = false
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null }
+    }
   }, [])
 
   const applyThreadResult = useCallback((result) => {
@@ -2568,9 +2614,33 @@ function CodexPage() {
     return found && typeof found.displayName === 'string' && found.displayName !== '' ? found.displayName : displayModel
   })()
 
-  const renderForkActions = (thread, turn) => {
-    const itemKey = `${thread.id}:${turn.id}`
-    const forking = forkingResponse === itemKey
+  const copyResponseText = async (text, key) => {
+    if (typeof text !== 'string' || text === '') return
+    const sourceThreadId = selectedIdRef.current
+    const epoch = ++copyRequestEpochRef.current
+    try {
+      await copyTextToClipboard(text)
+      if (!copyMountedRef.current || epoch !== copyRequestEpochRef.current || selectedIdRef.current !== sourceThreadId) return
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      setCopiedResponseKey(key)
+      setAlert((prev) => (typeof prev === 'string' && prev.startsWith(COPY_ERROR_PREFIX) ? '' : prev))
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setCopiedResponseKey(null)
+      }, 1500)
+    } catch (error) {
+      if (!copyMountedRef.current || epoch !== copyRequestEpochRef.current || selectedIdRef.current !== sourceThreadId) return
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null }
+      setCopiedResponseKey(null)
+      setAlert(`${COPY_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const renderResponseActions = (thread, turn, item) => {
+    const turnKey = `${thread.id}:${turn.id}`
+    const copyKey = `${turnKey}:${item.id}`
+    const copied = copiedResponseKey === copyKey
+    const forking = forkingResponse === turnKey
     const connected = Boolean(status && status.connected)
     const locked = forkingResponse !== null || threadActionBusy || busy
     const title = forking
@@ -2584,8 +2654,18 @@ function CodexPage() {
             : '以该回合为结尾创建新对话（之后的回合不会带入）'
     return h('div', { className: 'cdx-msg-actions' },
       h(P.Button, {
+        key: 'copy',
         variant: 'ghost', size: 'sm',
-        className: 'cdx-msg-fork',
+        className: 'cdx-msg-action',
+        'aria-label': copied ? '已复制这条回复' : '复制这条回复',
+        title: copied ? '已复制到剪贴板' : '复制这条回复的文本',
+        icon: h(copied ? P.IconCheckOutlineRegular : P.IconCopyOutlineRegular, { size: 14 }),
+        onClick: () => { void copyResponseText(item.text, copyKey) },
+      }, copied ? '已复制' : '复制'),
+      h(P.Button, {
+        key: 'fork',
+        variant: 'ghost', size: 'sm',
+        className: 'cdx-msg-action',
         'aria-label': forking ? '分叉中：正在从这条回复创建新对话' : '从此回复分叉',
         'aria-busy': forking,
         title,
@@ -2610,7 +2690,7 @@ function CodexPage() {
         if (hideToolActivity && isToolActivityItem(item)) continue
         visibleItemCount += 1
         const streaming = running && isLastTurn && i === items.length - 1
-        const actions = finalAgent && item === finalAgent ? renderForkActions(thread, turn) : null
+        const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
         const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions })
         if (node) nodes.push(node)
       }
