@@ -125,6 +125,7 @@ const CSS = `
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
 .cdx-msg-meta { display:flex; align-items:center; gap:8px; margin-bottom:2px; min-width:0; }
 .cdx-item-time { flex:none; color:var(--dsw-alias-label-tertiary,#81858c); font:var(--dsw-font-xxs-12,12px/16px sans-serif); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cdx-turn-model { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary,#81858c); font:var(--dsw-font-xxs-12,12px/16px sans-serif); }
 .cdx-msg-user-stack .cdx-item-time { padding-right:4px; }
 .cdx-tool-accessory { display:inline-flex; align-items:center; gap:6px; flex:none; }
 .cdx-card-meta { display:flex; justify-content:flex-end; align-items:center; padding:0 2px 2px; min-width:0; }
@@ -375,6 +376,10 @@ const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
 const CHAT_PREFS_STORAGE_KEY = 'dsh-codex-chat-prefs-v1'
 const MESSAGE_TIMES_STORAGE_KEY = 'dsh-codex-message-times-v1'
 const MESSAGE_TIMES_LIMIT = 2000
+const TURN_MODELS_STORAGE_KEY = 'dsh-codex-turn-models-v1'
+const TURN_MODELS_LIMIT = 2000
+const TURN_MODEL_UNAVAILABLE_LABEL = '模型未记录'
+const TURN_MODEL_UNAVAILABLE_TITLE = '该回合使用的模型未记录，无法从当前设置推断'
 const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
 const SEARCH_DEBOUNCE_MS = 250
@@ -557,6 +562,110 @@ function recordActiveMessageTimes(thread, times) {
     }
   }
   return changed
+}
+
+function validTurnModel(model) {
+  return typeof model === 'string' && model.trim().length > 0 && model.length <= 256
+}
+
+function turnModelKey(threadId, turnId) {
+  return JSON.stringify([threadId, turnId])
+}
+
+function loadStoredTurnModels() {
+  const models = new Map()
+  try {
+    if (typeof localStorage === 'undefined') return models
+    const raw = localStorage.getItem(TURN_MODELS_STORAGE_KEY)
+    if (!raw) return models
+    const stored = JSON.parse(raw)
+    if (!Array.isArray(stored)) return models
+    for (const record of stored.slice(-TURN_MODELS_LIMIT)) {
+      if (!Array.isArray(record)) continue
+      const [key, model] = record
+      if (typeof key !== 'string' || key.trim() === '' || key.length > 1024 || !validTurnModel(model)) continue
+      models.set(key, model)
+    }
+  } catch { /* 浏览器禁用存储时仅使用当前页面确认的回合模型 */ }
+  return models
+}
+
+function saveStoredTurnModels(models) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(TURN_MODELS_STORAGE_KEY, JSON.stringify([...models]))
+  } catch { /* 写入失败时保留内存中的已确认模型 */ }
+}
+
+function rememberTurnModel(models, threadId, turnId, model) {
+  if (!models || typeof threadId !== 'string' || threadId.trim() === '' || typeof turnId !== 'string' || turnId.trim() === '' || !validTurnModel(model)) return false
+  const key = turnModelKey(threadId, turnId)
+  if (key.length > 1024) return false
+  if (models.get(key) === model) return false
+  models.set(key, model)
+  while (models.size > TURN_MODELS_LIMIT) models.delete(models.keys().next().value)
+  return true
+}
+
+function turnModelFor(threadId, turn, models) {
+  const rec = asRecord(turn)
+  if (!rec) return ''
+  if (validTurnModel(rec.model)) return rec.model
+  if (!models || typeof threadId !== 'string' || threadId === '' || typeof rec.id !== 'string' || rec.id === '') return ''
+  const stored = models.get(turnModelKey(threadId, rec.id))
+  return validTurnModel(stored) ? stored : ''
+}
+
+function recordThreadTurnModels(thread, models) {
+  if (!models || !thread || typeof thread.id !== 'string' || thread.id === '') return false
+  let changed = false
+  for (const turn of Array.isArray(thread.turns) ? thread.turns : []) {
+    if (!turn || typeof turn.id !== 'string' || turn.id === '') continue
+    if (validTurnModel(turn.model) && rememberTurnModel(models, thread.id, turn.id, turn.model)) changed = true
+  }
+  return changed
+}
+
+function modelDisplayNameFor(model, models) {
+  if (!validTurnModel(model)) return ''
+  const found = (Array.isArray(models) ? models : []).find((m) => m && (m.id === model || m.model === model))
+  return found && typeof found.displayName === 'string' && found.displayName.trim() !== '' ? found.displayName : model
+}
+
+function activeTurnIdOfThread(thread) {
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : []
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i]
+    if (turn && typeof turn.id === 'string' && turn.id !== '' && turn.status === 'inProgress') return turn.id
+  }
+  return ''
+}
+
+function threadActiveTurnMatches(thread, turnId) {
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : []
+  if (turns.length === 0) return false
+  const latest = turns[turns.length - 1]
+  return Boolean(latest && latest.id === turnId && latest.status === 'inProgress')
+}
+
+function bumpTrackedActiveTurnRevision(revisions, threadId) {
+  if (typeof threadId !== 'string' || threadId === '') return 0
+  const next = (revisions.get(threadId) || 0) + 1
+  revisions.set(threadId, next)
+  return next
+}
+
+function setTrackedActiveTurn(activeTurnIds, revisions, threadId, turnId) {
+  if (typeof threadId !== 'string' || threadId === '') return 0
+  if (typeof turnId === 'string' && turnId !== '') activeTurnIds.set(threadId, turnId)
+  else activeTurnIds.delete(threadId)
+  return bumpTrackedActiveTurnRevision(revisions, threadId)
+}
+
+function TurnModelLabel({ model, models }) {
+  const known = validTurnModel(model)
+  const label = known ? modelDisplayNameFor(model, models) : TURN_MODEL_UNAVAILABLE_LABEL
+  const title = known ? `该回合使用的模型：${model}` : TURN_MODEL_UNAVAILABLE_TITLE
+  return h('span', { className: 'cdx-turn-model', title, 'aria-label': title }, label)
 }
 
 function normalizeLocalMarkdownPath(value) {
@@ -1357,6 +1466,7 @@ function renderItem(item, key, ctx) {
   if (!item || typeof item !== 'object') return null
   const streaming = Boolean(ctx && ctx.streaming)
   const timeMs = ctx && typeof ctx.timeMs === 'number' && Number.isFinite(ctx.timeMs) ? ctx.timeMs : null
+  const turnModel = ctx && typeof ctx.turnModel === 'string' ? ctx.turnModel : ''
   switch (item.type) {
     case 'userMessage': {
       const text = joinTextParts(item.content)
@@ -1367,7 +1477,9 @@ function renderItem(item, key, ctx) {
     }
     case 'agentMessage':
       return h('div', { className: 'cdx-msg-assistant', key },
-        timeMs !== null ? h('div', { className: 'cdx-msg-meta' }, h(ItemTime, { ms: timeMs })) : null,
+        h('div', { className: 'cdx-msg-meta' },
+          timeMs !== null ? h(ItemTime, { ms: timeMs }) : null,
+          h(TurnModelLabel, { model: turnModel, models: ctx && ctx.models })),
         h(MarkdownContent, { text: typeof item.text === 'string' ? item.text : '', streaming, cwd: ctx && ctx.cwd }),
         ctx && ctx.actions ? ctx.actions : null)
     case 'reasoning':
@@ -2046,6 +2158,12 @@ function CodexPage() {
   const pinFocusRequestRef = useRef(null)
   const messageTimesRef = useRef(null)
   if (messageTimesRef.current === null) messageTimesRef.current = loadStoredMessageTimes()
+  const turnModelsRef = useRef(null)
+  if (turnModelsRef.current === null) turnModelsRef.current = loadStoredTurnModels()
+  const activeTurnIdsRef = useRef(new Map())
+  const activeTurnRevisionsRef = useRef(new Map())
+  const turnModelRequestsRef = useRef(new Set())
+  const [, setTurnModelsVersion] = useState(0)
   const searchQuery = search.trim()
 
   const storeDraft = (key, value) => {
@@ -2160,6 +2278,12 @@ function CodexPage() {
       if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null }
     }
   }, [])
+  useEffect(() => {
+    if (!activeThread) return
+    if (!recordThreadTurnModels(activeThread, turnModelsRef.current)) return
+    saveStoredTurnModels(turnModelsRef.current)
+    setTurnModelsVersion((value) => value + 1)
+  }, [activeThread])
 
   const applyThreadResult = useCallback((result) => {
     const rec = asRecord(result)
@@ -2405,17 +2529,50 @@ function CodexPage() {
     } catch { /* 刷新摘要失败保留本地摘要 */ }
   }, [])
 
+  const refreshActiveTurnModel = useCallback(async (threadId, turnId) => {
+    if (typeof threadId !== 'string' || threadId === '' || typeof turnId !== 'string' || turnId === '') return
+    if (activeTurnIdsRef.current.get(threadId) !== turnId) return
+    const key = turnModelKey(threadId, turnId)
+    if (key.length > 1024 || turnModelsRef.current.has(key)) return
+    const inflight = turnModelRequestsRef.current
+    if (inflight.has(key)) return
+    inflight.add(key)
+    try {
+      // 浏览器里选中的模型和缓存的线程模型都可能早于本回合；读回包含回合的快照，
+      // 只有同一快照的最后一个 inProgress 回合正是当前观察到的回合，才采用其中的服务器模型。
+      const result = await rpc('thread/read', { threadId, includeTurns: true })
+      if (activeTurnIdsRef.current.get(threadId) !== turnId) return
+      if (selectedIdRef.current !== threadId) return
+      const thread = result && result.thread
+      const threadStatus = asRecord(thread && thread.status)
+      if (!thread || thread.id !== threadId || !threadStatus || threadStatus.type !== 'active') return
+      if (!threadActiveTurnMatches(thread, turnId)) return
+      if (!validTurnModel(thread.model)) return
+      if (!rememberTurnModel(turnModelsRef.current, threadId, turnId, thread.model)) return
+      saveStoredTurnModels(turnModelsRef.current)
+      setTurnModelsVersion((value) => value + 1)
+    } catch { /* 读取失败时保持未记录，不使用当前设置推断 */ } finally {
+      inflight.delete(key)
+    }
+  }, [])
+
   const refreshActive = useCallback(async (id) => {
     if (!id) return
     try {
+      const revisionAtRequest = activeTurnRevisionsRef.current.get(id) || 0
       const result = await rpc('thread/read', { threadId: id, includeTurns: true })
       const thread = result && result.thread
-      if (thread && selectedIdRef.current === id) {
-        setActiveThread(normalizeThread(thread))
-        updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
-      }
+      if (!thread || selectedIdRef.current !== id) return
+      // 等待期间若有实时回合状态变化，较旧的整线程快照不得回退活跃回合或覆盖实时状态。
+      if ((activeTurnRevisionsRef.current.get(id) || 0) !== revisionAtRequest) return
+      const normalized = normalizeThread(thread)
+      const runningTurnId = activeTurnIdOfThread(normalized)
+      setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, runningTurnId)
+      setActiveThread(normalized)
+      updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
+      if (runningTurnId) void refreshActiveTurnModel(id, runningTurnId)
     } catch { /* 刷新失败保留现状 */ }
-  }, [])
+  }, [refreshActiveTurnModel])
 
   const applyStatus = useCallback((next) => {
     const previous = statusRef.current
@@ -2540,6 +2697,13 @@ function CodexPage() {
 
   const handleNotification = (method, params) => {
     const activeId = selectedIdRef.current
+    const rememberNotificationTurnModel = (threadId, turn) => {
+      if (typeof threadId !== 'string' || threadId === '' || !turn || typeof turn.id !== 'string' || turn.id === '') return false
+      if (!rememberTurnModel(turnModelsRef.current, threadId, turn.id, turn.model)) return false
+      saveStoredTurnModels(turnModelsRef.current)
+      setTurnModelsVersion((value) => value + 1)
+      return true
+    }
     switch (method) {
       case 'thread/started':
         if (params.thread) {
@@ -2558,6 +2722,10 @@ function CodexPage() {
         const id = params.threadId
         const statusObj = asRecord(params.status) || {}
         const type = statusObj.type || null
+        if (typeof id === 'string' && id !== '') {
+          if (type !== 'active') setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
+          else bumpTrackedActiveTurnRevision(activeTurnRevisionsRef.current, id)
+        }
         setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, status: type } : t)))
         setActiveThread((prev) => (prev && prev.id === id ? { ...prev, status: type } : prev))
         return
@@ -2568,6 +2736,7 @@ function CodexPage() {
         if (typeof id === 'string' && id !== '') {
           removedThreadIdsRef.current.add(id)
           localThreadSummariesRef.current.delete(id)
+          setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
         }
         setThreads((prev) => prev.filter((t) => t.id !== id))
         setServerSearchResults((prev) => prev.filter((t) => t.id !== id))
@@ -2597,18 +2766,28 @@ function CodexPage() {
         return
       }
       case 'turn/started': {
-        if (typeof params.threadId === 'string' && params.turn && typeof params.turn.id === 'string') {
-          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || p.turnId === params.turn.id))
+        const startedTurn = asRecord(params.turn)
+        if (typeof params.threadId === 'string' && params.threadId !== '' && startedTurn && typeof startedTurn.id === 'string' && startedTurn.id !== '') {
+          setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, params.threadId, startedTurn.id)
+          rememberNotificationTurnModel(params.threadId, startedTurn)
+          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || p.turnId === startedTurn.id))
         }
         if (params.threadId !== activeId) return
         if (!params.turn) return
         setActiveThread((prev) => (prev && prev.id === params.threadId ? upsertTurn(prev, params.turn) : prev))
+        if (startedTurn && typeof startedTurn.id === 'string' && startedTurn.id !== '') {
+          void refreshActiveTurnModel(params.threadId, startedTurn.id)
+        }
         return
       }
       case 'turn/completed': {
         if (typeof params.threadId === 'string' && params.threadId !== '') {
           const completedThreadId = params.threadId
           const completedTurnId = params.turn && typeof params.turn.id === 'string' ? params.turn.id : ''
+          if (completedTurnId === '' || activeTurnIdsRef.current.get(completedThreadId) === completedTurnId) {
+            setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, completedThreadId, '')
+          }
+          rememberNotificationTurnModel(completedThreadId, params.turn)
           updatePendingSteers((prev) => prev.filter((p) => p.threadId !== completedThreadId || (completedTurnId !== '' && p.turnId !== completedTurnId)))
           const rawCompletedAt = params.turn && typeof params.turn.completedAt === 'number' && Number.isFinite(params.turn.completedAt) ? params.turn.completedAt : null
           const completedAt = rawCompletedAt !== null ? rawCompletedAt : Math.floor(Date.now() / 1000)
@@ -2825,6 +3004,8 @@ function CodexPage() {
     setPane('chat')
     if (selectedIdRef.current === id && activeThreadRef.current) {
       if (returningFromList) forceScrollRef.current = true
+      const runningTurnId = activeTurnIdOfThread(activeThreadRef.current)
+      if (runningTurnId) void refreshActiveTurnModel(id, runningTurnId)
       return
     }
     switchDraftKey(id)
@@ -2836,14 +3017,21 @@ function CodexPage() {
     setAlert('')
     forceScrollRef.current = true
     try {
+      const revisionAtResume = activeTurnRevisionsRef.current.get(id) || 0
       const result = await rpc('thread/resume', { threadId: id })
       if (selectedIdRef.current !== id) return
       const thread = result && result.thread
       if (thread) {
         const normalized = normalizeThread(thread)
+        const runningTurnId = activeTurnIdOfThread(normalized)
+        const revisionNow = activeTurnRevisionsRef.current.get(id) || 0
         setActiveThread(normalized)
         applyThreadResult(result)
         upsertThreadSummaryState(thread)
+        if (revisionNow === revisionAtResume) {
+          setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, runningTurnId)
+          if (runningTurnId) void refreshActiveTurnModel(id, runningTurnId)
+        }
       }
     } catch (error) {
       if (selectedIdRef.current === id) setAlert(error instanceof Error ? error.message : String(error))
@@ -2992,9 +3180,32 @@ function CodexPage() {
           },
         }
       }
+      const turnStartRevision = activeTurnRevisionsRef.current.get(threadId) || 0
       const turnResult = await rpc('turn/start', turnParams)
-      if (turnResult && turnResult.turn) {
-        setActiveThread((prev) => (prev && prev.id === threadId ? upsertTurn(prev, turnResult.turn) : prev))
+      const startedTurn = asRecord(turnResult && turnResult.turn)
+      if (startedTurn) {
+        setActiveThread((prev) => (prev && prev.id === threadId ? upsertTurn(prev, startedTurn) : prev))
+        const startedTurnId = typeof startedTurn.id === 'string' ? startedTurn.id : ''
+        if (startedTurnId !== '') {
+          if (validTurnModel(startedTurn.model)) {
+            if (rememberTurnModel(turnModelsRef.current, threadId, startedTurnId, startedTurn.model)) {
+              saveStoredTurnModels(turnModelsRef.current)
+              setTurnModelsVersion((value) => value + 1)
+            }
+          }
+          const currentTurnId = activeTurnIdsRef.current.get(threadId) || ''
+          const revisionNow = activeTurnRevisionsRef.current.get(threadId) || 0
+          const canTrack = startedTurn.status === 'inProgress' && (
+            currentTurnId === startedTurnId ||
+            (currentTurnId === '' && revisionNow === turnStartRevision)
+          )
+          if (canTrack) {
+            if (currentTurnId !== startedTurnId) {
+              setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, threadId, startedTurnId)
+            }
+            void refreshActiveTurnModel(threadId, startedTurnId)
+          }
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -3103,6 +3314,7 @@ function CodexPage() {
     if (typeof id === 'string' && id !== '') {
       removedThreadIdsRef.current.add(id)
       localThreadSummariesRef.current.delete(id)
+      setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
     }
     setThreads((prev) => prev.filter((t) => t.id !== id))
     setServerSearchResults((prev) => prev.filter((t) => t.id !== id))
@@ -3547,7 +3759,8 @@ function CodexPage() {
         const streaming = running && isLastTurn && i === items.length - 1
         const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
         const timeMs = itemMessageTimeMs(thread.id, turn.id, item, messageTimesRef.current)
-        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '', timeMs })
+        const turnModel = turnModelFor(thread.id, turn, turnModelsRef.current)
+        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '', timeMs, turnModel, models })
         if (node) nodes.push(node)
       }
       for (const pendingSteer of pendingSteers) {
