@@ -64,6 +64,7 @@ DSH Host（web profile 内的插件宿主半部）
   - 权限请求（`item/permissions/requestApproval`）：解析 `permissions.fileSystem.entries` / legacy `read`/`write` 与 `network.enabled`，允许时回 `{permissions, scope:'turn'|'session'}`，拒绝时回 JSON-RPC error（Codex 将其视为空权限授予）。
   - 用户提问（`item/tool/requestUserInput`）：渲染多问题表单，选项单选 + `isOther` 自由输入 + `isSecret` 密码输入；提交回 `{answers: {[questionId]: {answers:[text]}}}`，跳过时回 JSON-RPC error（Codex 收到空 answers）。
   - 其余请求（如 MCP elicitation、动态工具调用、账号刷新）暂显示通用请求详情并允许拒绝/提示到 CLI；后续可按同一机制补充专用表单。
+- **待处理请求标记**：客户端 `pending` 列表由 SSE 的 `server-requests`、`server-request`、`server-request-resolved` 以及应答成功后的本地过滤维护；`pendingThreadCounts` 用 `useMemo` 从每条请求的 `params.threadId`（缺失时回退 `params.conversationId`）提取所属线程并计数。侧栏线程行在 `.cdx-thread-meta` 中渲染 `.cdx-thread-pending`（`role="img"`，`aria-label`/`title` 为「有待处理请求（N）」，内含官方 `StateDot { state: 'warning', size: 10 }`，实测颜色为 `rgb(245, 158, 11)`），可与置顶图标同时显示；只标记对应线程，其他线程不受影响。请求被用户允许/拒绝、或收到服务端 resolved 通知/断线清理后，`pending` 移除该条，计数归零时标记自动消失；标记不改变会话排序或分组。没有 `threadId`/`conversationId` 的请求以及不在当前已加载列表中的线程不会出现行内标记，但仍计入侧栏顶部「待处理请求 N」提示和输入区卡片。
 
 ### 浏览器页面
 - 通过 `ctx.slots.inject('main' / 'sidebar.panellist')` 注册；bundle 内通过 loader 的 `require('@deepseek-ai/dsh-client-ui-primitives')` 直用官方组件库，`react` 通过 loader 的 `require('react')` 获取；官方组件树由 ErrorBoundary 包住。
@@ -105,7 +106,7 @@ DSH Host（web profile 内的插件宿主半部）
 - **从回复分叉**：依赖 app-server 的 `thread/fork` 支持 `lastTurnId`（Codex 0.180.0 实测可用）；只能从已结束回合的最终助手回复分叉，不能从工具调用或运行中的回复分叉。会话操作菜单里的整线程分叉仍是 `thread/fork {threadId}` 不带 `lastTurnId`，保留原有行为。
 - **运行中追加指令**：依赖 app-server 支持 `turn/steer`（Codex 0.180.0 实测可用）。`expectedTurnId` 与当前活跃回合不一致时请求失败，界面恢复草稿并提示，不自动重试；如果追加指令发出后等待回声期间用户切换/重开线程，乐观气泡会被清理，最终以服务端历史为准。
 - **线程列表**：一次加载最近 100 个线程，搜索为已加载列表的客户端过滤；服务端 `thread/list searchTerm` 尚未接入。
-- **单连接**：宿主到 app-server 只有一条 WebSocket，多个浏览器标签共享；所有标签都会收到 SSE 广播，审批由最先点击的标签应答，其余标签收到 resolved 后移除。SSE 中的服务器请求不区分目标线程，所有页面都会显示待处理卡片。
+- **单连接**：宿主到 app-server 只有一条 WebSocket，多个浏览器标签共享；所有标签都会收到 SSE 广播，审批由最先点击的标签应答，其余标签收到 resolved 后移除。SSE 中的服务器请求不区分目标线程，所有页面都会显示待处理卡片；会话行的待处理标记按请求参数中的线程 id 归属，只对该请求的 `threadId`（兼容 `conversationId`）标注，同一线程多个请求合并显示数量，没有线程 id 的请求不显示行内标记。
 - **Windows 沙箱命令执行**：Codex app-server 常驻在 S4U 非交互会话时，其沙箱命令 runner 可能需要多次重试才成功（实测一次命令前两次报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，之后成功）；这属于 Codex/沙箱环境行为，不是插件的渲染问题。`完全访问` 模式可绕开沙箱 runner，但也意味着完全信任模型。
 - **移动端边界**：≤390px 视口按单列布局验收；更窄屏幕未单独优化；IME 组合输入、Android 返回键等未专门处理。
 
@@ -115,6 +116,7 @@ DSH Host（web profile 内的插件宿主半部）
 - `node --test test-*.mjs`：9 项纯逻辑单测（CLI 参数与 JSONL 解析、假 CLI 子进程调用、工具注册与摘要、桥接握手（含 experimentalApi 能力）/请求/通知/权限审批应答/断线）。
 - 临时 profile `codex-dev`（`dsh --profile codex-dev --from-default-profile web --port 3099 --no-open`）+ 调试浏览器实测了真实 Codex 服务端的权限模式、计划模式提问表单、命令审批、重命名/分叉/删除与移动端 390×844 布局；另用假 app-server 验证了权限请求卡片与 `scope:'session'` 授予应答。
 - 回复复制：真实线程页面（只读打开）替换 `navigator.clipboard.writeText` 捕获到助手原文 `MAXCHECK`（不含操作栏文字）、按钮变「已复制」并 1.5s 复位；模拟 Clipboard API 与 `execCommand` 同时失败得到「复制回复失败：denied」且按钮保持「复制」；模拟 Clipboard API 失败而 `execCommand` 成功时回退捕获同样原文、无残留 textarea、焦点恢复到原元素；再次复制成功会清除此前复制错误提示。真实系统剪贴板写入与后台/未聚焦标签页行为尚未实测。
+- 待处理请求标记：假 app-server + 临时实例（两个线程，打开线程 A）验证初始无标记；向非当前线程 B 发权限请求后仅 B 行出现 `.cdx-thread-pending`（`role="img"`、aria/title「有待处理请求（1）」、琥珀色 `rgb(245, 158, 11)`），A 行无标记、全局提示「待处理请求 1」；向 B 再发一条请求后计数变「有待处理请求（2）」；在页面依次点两次「拒绝」后请求卡片、全局提示与行内标记依次 2→1→0 消失；再由假服务端发送 `serverRequest/resolved` 验证行内标记与全局提示自动清除；A、B 各一条请求时两行各显示计数 1；置顶 B 后置顶图标与待处理标记可同时显示；390×844 视口下标记可见、行与 meta 无横向溢出（scrollWidth 等于 clientWidth）。测试状态、临时 profile、假服务与页面均已清理。
 - 工具活动显示/隐藏：假 app-server + 临时实例（含命令/文件/MCP/动态工具/网页搜索/计划/思考/助手/压缩条目）验证初始全显示、隐藏后仅保留消息/思考/计划/压缩/分叉按钮且存储写入、菜单文案切换、另一线程不受影响（按对话隔离）、刷新后保持隐藏、显示后全部恢复且存储清空、删除线程后清理存储；测试状态/临时 profile/假服务均已清理。
 - 置顶对话：假 app-server + 临时实例验证菜单文案/图标切换、置顶分组的排序与行内图标、取消恢复、双置顶与搜索过滤（`Other`/`Pinned`）、刷新后 localStorage 恢复、删除置顶线程后分组与存储清理；日志确认无额外服务端请求；测试状态/临时 profile/假服务均已清理。
 - 工作目录：真实 Codex app-server 上修改测试对话 `cwd` 后按钮与 `thread/read` 的 `thread.cwd` 同步，下一回合 `Get-Location` 在该目录执行；假 app-server 验证相对路径/空路径禁用保存并提示、保存失败内联报错且取消后复位、保存中禁用控件、外部 `thread/settings/updated` 更新按钮且推理强度不被覆盖、390px 移动端对话框无横向溢出；真实线程另验证了输入框自动聚焦、重开初值正确，以及 `thread/settings/updated` 到达后尚未发送的「完全访问」权限与计划模式选择保持不变；测试线程与临时实例已清理。

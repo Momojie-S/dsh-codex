@@ -82,6 +82,7 @@ const CSS = `
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-pin { display:inline-flex; align-items:center; flex:none; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
 .cdx-side-foot { flex:none; padding:10px 16px 12px; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -2727,6 +2728,19 @@ function CodexPage() {
     : (newCwd || (status && status.config && status.config.defaultCwd) || '')
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
   const hiddenToolActivitySet = useMemo(() => new Set(hiddenToolActivityIds), [hiddenToolActivityIds])
+  const pendingThreadCounts = useMemo(() => {
+    const counts = new Map()
+    for (const request of pending) {
+      const params = asRecord(request && request.params)
+      if (!params) continue
+      const id = typeof params.threadId === 'string' && params.threadId !== ''
+        ? params.threadId
+        : (typeof params.conversationId === 'string' && params.conversationId !== '' ? params.conversationId : '')
+      if (id === '') continue
+      counts.set(id, (counts.get(id) || 0) + 1)
+    }
+    return counts
+  }, [pending])
   const pinnedThreads = useMemo(
     () => filteredThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
     [filteredThreads, pinnedSet])
@@ -2777,20 +2791,24 @@ function CodexPage() {
         !listError && threads.length === 0 && search.trim() === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
         groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),
-          group.items.map((thread) => h('button', {
-            key: thread.id,
-            type: 'button',
-            className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}`,
-            onClick: () => { void openThread(thread.id) },
-            title: threadTitle(thread),
-          },
-            h('span', { className: 'cdx-thread-main' },
-              h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
-              h('span', { className: 'cdx-thread-meta' },
-                pinnedSet.has(thread.id) ? h('span', { className: 'cdx-thread-pin', role: 'img', title: '已置顶', 'aria-label': '已置顶' }, h(P.IconPinFillRegular, { size: 11 })) : null,
-                thread.model ? h('span', null, thread.model) : null,
-                thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
-            h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt))))))),
+          group.items.map((thread) => {
+            const pendingCount = pendingThreadCounts.get(thread.id) || 0
+            return h('button', {
+              key: thread.id,
+              type: 'button',
+              className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}`,
+              onClick: () => { void openThread(thread.id) },
+              title: threadTitle(thread),
+            },
+              h('span', { className: 'cdx-thread-main' },
+                h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
+                h('span', { className: 'cdx-thread-meta' },
+                  pinnedSet.has(thread.id) ? h('span', { className: 'cdx-thread-pin', role: 'img', title: '已置顶', 'aria-label': '已置顶' }, h(P.IconPinFillRegular, { size: 11 })) : null,
+                  pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
+                  thread.model ? h('span', null, thread.model) : null,
+                  thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
+              h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt)))
+          })))),
       h('div', { className: 'cdx-side-foot', title: (status && status.codexHome) || '' },
         status && status.config && status.config.appServerUrl ? status.config.appServerUrl : '未配置服务地址')),
     // ---- main ----
