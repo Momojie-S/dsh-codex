@@ -189,8 +189,14 @@ const CSS = `
 .cdx-picker-chevron.open { transform:rotate(180deg); }
 .cdx-plan-btn.cdx-plan-btn { height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; }
 .cdx-plan-btn.active.cdx-plan-btn { color:var(--dsw-alias-state-business-primary,#4176e6); border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); }
-.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:260px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; height:28px; min-width:0; max-width:260px; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; font-family:inherit; cursor:pointer; }
+.cdx-cwd-chip:disabled { opacity:.45; cursor:default; }
 .cdx-cwd-chip-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-dialog-body { display:flex; flex-direction:column; gap:8px; min-width:0; width:100%; }
+.cdx-cwd-input { display:flex; width:100%; height:36px; }
+.cdx-cwd-input input { width:100%; font-size:14px; }
+.cdx-dialog-hint { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-dialog-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); }
 .cdx-cwd-field { display:flex; flex:1; min-width:140px; max-width:340px; }
 .cdx-cwd-field input { font-size:12px; }
 .cdx-composer-send { flex:none; display:flex; align-items:center; }
@@ -206,6 +212,7 @@ const CSS = `
   .cdx-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-cwd-chip:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-msg-fork.cdx-msg-fork:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
   .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
@@ -261,7 +268,9 @@ const CSS = `
   .cdx-cwd-field input { align-self:stretch; height:100%; font-size:16px; }
   .cdx-question-input { height:40px; padding:0 10px; }
   .cdx-question-input input { align-self:stretch; height:100%; font-size:16px; }
-  .cdx-cwd-chip { max-width:100%; order:10; }
+  .cdx-cwd-chip { max-width:100%; order:10; height:34px; padding:0 9px; font-size:13px; }
+  .cdx-cwd-input { height:40px; }
+  .cdx-cwd-input input { font-size:16px; }
   .cdx-send.cdx-send { width:40px; height:40px; min-width:40px; }
   .cdx-composer-foot { display:none; }
   .cdx-approval { padding:11px 12px; }
@@ -273,7 +282,7 @@ const CSS = `
 }
 
 @media (pointer: coarse) {
-  .cdx-textarea, .cdx-search input, .cdx-cwd-field input, .cdx-question-input input { font-size:16px; }
+  .cdx-textarea, .cdx-search input, .cdx-cwd-field input, .cdx-question-input input, .cdx-cwd-input input { font-size:16px; }
 }
 `
 
@@ -315,6 +324,10 @@ async function postRespond(body) {
     const message = json && typeof json.error === 'string' ? json.error : `HTTP ${response.status}`
     throw new Error(message)
   }
+}
+
+function isAbsoluteCwd(value) {
+  return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(value)
 }
 
 function makeClientMessageId() {
@@ -1306,6 +1319,49 @@ function RenameDialog({ open, initial, busy, onCancel, onSubmit }) {
   }))
 }
 
+function CwdDialog({ initial, busy, error, onCancel, onSubmit, onEdit }) {
+  const [cwd, setCwd] = useState(initial)
+  const trimmed = cwd.trim()
+  const invalid = trimmed === ''
+    ? '请输入目录路径。'
+    : !isAbsoluteCwd(trimmed)
+      ? '请输入绝对路径（例如 C:\\project 或 /home/me/project）。'
+      : ''
+  const message = invalid || error
+  const errorId = 'cdx-cwd-error'
+  const hintId = 'cdx-cwd-hint'
+  return h(P.Modal, {
+    open: true,
+    onClose: busy ? () => {} : onCancel,
+    title: '修改工作目录',
+    closeLabel: '关闭',
+    footer: [
+      h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
+      h(P.Button, { key: 'ok', variant: 'primary', size: 'md', disabled: busy || invalid !== '', onClick: () => onSubmit(trimmed) }, busy ? '保存中…' : '保存'),
+    ],
+  }, h('div', { className: 'cdx-dialog-body' },
+    h(P.Input, {
+      className: 'cdx-cwd-input',
+      icon: h(P.IconFolderOpenRegular, { size: 16 }),
+      value: cwd,
+      placeholder: '工作目录的绝对路径',
+      'aria-label': '工作目录',
+      'aria-invalid': Boolean(message),
+      'aria-describedby': message ? `${hintId} ${errorId}` : hintId,
+      'data-modal-autofocus': true,
+      disabled: busy,
+      onChange: (event) => { setCwd(event.target.value); if (onEdit) onEdit() },
+      onKeyDown: (event) => {
+        if (event.key === 'Enter' && !busy && invalid === '') {
+          event.preventDefault()
+          onSubmit(trimmed)
+        }
+      },
+    }),
+    h('div', { className: 'cdx-dialog-hint', id: hintId }, '只影响此对话之后的回合：不会移动文件，也不影响正在运行的任务。'),
+    message ? h('div', { className: 'cdx-dialog-error', id: errorId, role: 'alert' }, message) : null))
+}
+
 function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   return h(P.Modal, {
     open,
@@ -1411,6 +1467,13 @@ function CodexPage() {
   const [pane, setPane] = useState('list')
   const [renameOpen, setRenameOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [cwdOpen, setCwdOpen] = useState(false)
+  const [cwdDialogId, setCwdDialogId] = useState(null)
+  const [cwdInitial, setCwdInitial] = useState('')
+  const [cwdSaving, setCwdSaving] = useState(false)
+  const [cwdError, setCwdError] = useState('')
+  const cwdNotifySeqRef = useRef(0)
+  const cwdNotifyRef = useRef({ threadId: null, cwd: '' })
   const [threadActionBusy, setThreadActionBusy] = useState(false)
   const [forkingResponse, setForkingResponse] = useState(null)
   const forkingResponseRef = useRef(null)
@@ -1441,7 +1504,9 @@ function CodexPage() {
     if (model !== '') {
       selectedModelRef.current = model
       setSelectedModel(model)
-      const effort = typeof rec.reasoningEffort === 'string' && rec.reasoningEffort !== '' ? rec.reasoningEffort : ''
+      const effort = typeof rec.reasoningEffort === 'string' && rec.reasoningEffort !== ''
+        ? rec.reasoningEffort
+        : (typeof rec.effort === 'string' && rec.effort !== '' ? rec.effort : '')
       if (effort !== '') {
         selectedEffortRef.current = effort
         setSelectedEffort(effort)
@@ -1711,9 +1776,15 @@ function CodexPage() {
         return
       }
       case 'thread/settings/updated': {
-        if (params.threadId === activeId) {
-          const settings = asRecord(params.settings) || params
-          applyThreadResult(settings)
+        const settings = asRecord(params.threadSettings) || asRecord(params.settings) || params
+        if (typeof params.threadId === 'string' && typeof settings.cwd === 'string' && settings.cwd !== '') {
+          const cwd = settings.cwd
+          cwdNotifySeqRef.current += 1
+          cwdNotifyRef.current = { threadId: params.threadId, cwd }
+          setThreads((prev) => prev.map((t) => t.id === params.threadId ? { ...t, cwd } : t))
+          if (params.threadId === activeId) {
+            setActiveThread((prev) => prev && prev.id === params.threadId ? { ...prev, cwd } : prev)
+          }
         }
         return
       }
@@ -2248,6 +2319,54 @@ function CodexPage() {
     }
   }
 
+  const openCwdDialog = () => {
+    const thread = activeThread
+    if (!thread || typeof thread.id !== 'string' || cwdSaving) return
+    setCwdDialogId(thread.id)
+    setCwdInitial(typeof thread.cwd === 'string' ? thread.cwd : '')
+    setCwdError('')
+    setCwdOpen(true)
+  }
+
+  const closeCwdDialog = () => {
+    if (cwdSaving) return
+    setCwdOpen(false)
+    setCwdDialogId(null)
+    setCwdError('')
+  }
+
+  const saveWorkingFolder = async (nextCwd) => {
+    const id = cwdDialogId
+    if (!id || cwdSaving) return
+    if (selectedIdRef.current !== id) {
+      setCwdError('当前对话已切换，请关闭后重新打开。')
+      return
+    }
+    if (busy || forkingResponse !== null || threadActionBusy) {
+      setCwdError('正在处理其他操作，请稍后再试。')
+      return
+    }
+    setCwdSaving(true)
+    setCwdError('')
+    try {
+      const notifySeqBefore = cwdNotifySeqRef.current
+      await rpc('thread/settings/update', { threadId: id, cwd: nextCwd })
+      const latestNotify = cwdNotifyRef.current
+      const finalCwd = cwdNotifySeqRef.current !== notifySeqBefore && latestNotify.threadId === id && latestNotify.cwd !== ''
+        ? latestNotify.cwd
+        : nextCwd
+      setActiveThread((prev) => prev && prev.id === id ? { ...prev, cwd: finalCwd } : prev)
+      setThreads((prev) => prev.map((t) => t.id === id ? { ...t, cwd: finalCwd } : t))
+      setCwdOpen(false)
+      setCwdDialogId(null)
+      setAlert('')
+    } catch (error) {
+      setCwdError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCwdSaving(false)
+    }
+  }
+
   const archiveThread = async () => {
     const id = selectedIdRef.current
     if (!id || threadActionBusy) return
@@ -2458,7 +2577,9 @@ function CodexPage() {
     return nodes
   }
 
-  const cwdDisplay = activeThread && activeThread.cwd ? activeThread.cwd : (newCwd || (status && status.config && status.config.defaultCwd) || '')
+  const cwdDisplay = activeThread
+    ? (typeof activeThread.cwd === 'string' && activeThread.cwd !== '' ? activeThread.cwd : '')
+    : (newCwd || (status && status.config && status.config.defaultCwd) || '')
   const groups = groupThreads(filteredThreads)
   const canFork = Boolean(selectedId && activeThread)
 
@@ -2618,7 +2739,14 @@ function CodexPage() {
                   triggerClassName: 'cdx-effort-trigger',
                 }) : null,
                 activeThread
-                  ? (cwdDisplay ? h('span', { className: 'cdx-cwd-chip', title: cwdDisplay },
+                  ? (cwdDisplay ? h('button', {
+                    type: 'button',
+                    className: 'cdx-cwd-chip',
+                    title: `修改此对话后续回合的工作目录（当前：${cwdDisplay}）`,
+                    'aria-label': `修改工作目录，当前：${cwdDisplay}`,
+                    disabled: cwdSaving,
+                    onClick: openCwdDialog,
+                  },
                     h(P.IconFolderOpenRegular, { size: 14 }),
                     h('span', { className: 'cdx-cwd-chip-text' }, cwdDisplay)) : null)
                   : h(P.Input, {
@@ -2649,6 +2777,14 @@ function CodexPage() {
                     onClick: () => { void handleSend() },
                   })))),
           h('div', { className: 'cdx-composer-foot' }, 'Enter 发送（运行中则追加指令）· Shift+Enter 换行 · 会话与历史由 Codex 保存')))),
+    cwdOpen ? h(CwdDialog, {
+      initial: cwdInitial,
+      busy: cwdSaving,
+      error: cwdError,
+      onCancel: closeCwdDialog,
+      onSubmit: (value) => { void saveWorkingFolder(value) },
+      onEdit: () => { if (cwdError !== '') setCwdError('') },
+    }) : null,
     h(RenameDialog, {
       open: renameOpen,
       initial: activeThread ? (activeThread.name || '') : '',

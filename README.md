@@ -22,6 +22,7 @@
 - **对话区**：流式回答、可展开的思考过程、命令执行卡片（命令、输出、退出码、复制）、文件更改卡片（官方 diff 代码块）、MCP/动态工具调用卡片、网页搜索卡片；会话历史来自 `thread/resume` / `thread/read`。渲染与交互控件直接使用 DSH 官方组件库 `@deepseek-ai/dsh-client-ui-primitives`（MarkdownText、UserMessageBubble、TerminalBlock、DisclosureRow、CodeBlock、JsonBlock、WebBlock、Menu、Button、Input、Tag、StateDot、Modal、Tooltip、权限图标等）。
 - **输入框**：`Enter` 发送、`Shift+Enter` 换行。回合进行中：输入框为空时按钮是停止（`turn/interrupt`），在空输入框按 Enter 不会中止任务；输入文字后按钮变为「追加指令」，发送会走 `turn/steer` 把补充说明/修正追加到当前回合而不打断任务，发送后先显示半透明乐观消息气泡，收到服务端回声后去重；未被回声确认的失败会保留并恢复草稿、提示错误、不自动重试（若回声已出现在会话中但回执失败，则只提示确认失败、不再复制一份草稿）；请求在途时停止按钮暂不可点。新对话可填工作目录。
 - **模式选择**：输入框元信息区提供 Codex 权限模式菜单——「只读」（`:read-only` + `never`）、「工作区内修改」（`:workspace` + `on-request`）、「完全访问」（`:danger-full-access` + `never`）；服务端返回的自定义权限档案也会列在菜单里。切换后的模式在当前线程后续回合生效。另有模型选择、推理强度选择，以及可用的 Codex **计划模式**开关（`collaborationMode: plan/default`）。
+- **工作目录**：已有对话在输入框元信息区显示当前工作目录按钮（线程没有 cwd 时不显示），点击打开「修改工作目录」对话框（输入框自动聚焦）；输入绝对路径保存后调用 `thread/settings/update { threadId, cwd }`，只影响该对话之后的回合（不会移动文件，也不影响正在运行的任务），成功后目录按钮即时更新；其他客户端修改 cwd 时通过 `thread/settings/updated` 同步目录按钮，但不会覆盖界面上尚未发送的模型/推理强度/权限/计划模式选择；非绝对路径或空路径会禁用保存并提示，保存失败会留在对话框内显示错误，继续编辑即清除旧错误。新对话仍用输入框里的工作目录，随 `thread/start` 建立。
 - **审批与提问**：Codex 发来的请求显示在输入框上方并按服务端给出的选项渲染按钮：
   - 命令执行审批：按服务端 `availableDecisions` 提供允许、本会话内允许、拒绝、中止回合、始终允许此类命令（execpolicy 修订）、网络策略修订等决定；
   - 文件改动审批：展示文件路径/diff（若条目已有）与允许/本会话允许/拒绝/中止；
@@ -74,6 +75,7 @@ node --test test-*.mjs
 - `node scripts/build.mjs` 成功；9 项单元测试通过（CLI 参数与 JSONL 解析、假 CLI 子进程、工具注册与摘要、桥接握手含 `experimentalApi` 能力、请求/通知/权限审批应答/断线）。
 - 临时实例 `http://127.0.0.1:3099` + 真实 Codex app-server 已用调试浏览器验证：侧边栏入口、连接与状态、会话列表与搜索、打开历史、发消息流式渲染、官方 Markdown/气泡/TerminalBlock 渲染、权限模式选择（`thread/resume` 实测返回 `:read-only` + `never`）、模型与推理强度菜单、计划模式开关、`requestUserInput` 表单（选择选项提交后模型继续并回复所选颜色）、命令审批卡片动态按钮与执行、重命名/分叉/删除对话。
 - 用 `ws://127.0.0.1:21016` 的假 app-server 验证了 `item/permissions/requestApproval` 卡片渲染与应答：勾选「本会话内允许」后收到 `scope: "session"` 的权限授予结果。
+- 工作目录实测：真实 Codex app-server 上把测试对话的工作目录从用户主目录改为 `D:\code\workspace\deepseek-harness-101`，目录按钮与 `thread/read` 返回的 `thread.cwd` 同步更新，随后在「完全访问」模式下执行 `Get-Location` 返回该新目录（证明对后续回合生效），且推理强度等设置保持不变；假 app-server 验证了相对路径/空路径禁用保存并提示、保存失败在对话框内显示错误且取消后复位、保存中按钮与输入禁用、外部 `thread/settings/updated` 通知更新目录按钮、390px 移动端对话框提示正常折行、无横向溢出且按钮/目录控件尺寸达标；真实线程另验证了对话框输入框自动聚焦、`thread/settings/updated` 到达后尚未发送的「完全访问」权限与计划模式选择保持不变；测试线程与临时实例均已清理。
 - 从回复分叉实测：真实 Codex app-server 上新建两回合对话后，点击第一回合回复下的「从此回复分叉」，服务端返回新线程且仅包含第一回合（第二回合未带入），在新分叉对话里继续发送消息正常；假 app-server 验证了请求参数 `lastTurnId` + `deferGoalContinuation: true`、失败提示「从回复分叉失败：…」且原对话不变、慢请求在途时按钮禁用且标题/aria 切为分叉状态、点击「新对话」后分叉结果只加入会话列表不抢占当前视图。
 - 运行中追加指令（`turn/steer`）实测：真实 Codex app-server 上运行 `Start-Sleep -Seconds 25` 命令期间输入追加指令，按钮从停止切为「追加指令」，乐观气泡在等待约 20 秒后由真实 `userMessage` 回声接替且无重复，模型最终答复同时包含命令输出 `STEER_REAL_DONE` 与追加指令要求的 `STEER_ACK_RECEIVED`；假 app-server 上验证了两条同文本追加指令的回声去重、`expectedTurnId` 过期失败时恢复草稿（含临时新输入）且不自动重发、回合完成清理未回声的乐观气泡、空草稿 Enter 不触发停止或追加、追加在途时停止按钮禁用、回声已到但回执失败时不重复恢复草稿、steer 在途时点新对话不串草稿。
 - 移动端以 390×844 触控视口验证：列表/对话单列切换、返回按钮、输入框与选择器换行、无横向溢出、触控控件尺寸和 16px 输入字号。
