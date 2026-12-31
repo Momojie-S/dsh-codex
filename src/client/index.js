@@ -74,14 +74,17 @@ const CSS = `
 .cdx-pending-hint { display:flex; align-items:center; gap:6px; width:100%; margin-top:8px; padding:8px 10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:10px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; text-align:left; cursor:pointer; }
 .cdx-list { flex:1; min-height:0; overflow-y:auto; padding:4px 8px 12px; scrollbar-width:thin; -webkit-overflow-scrolling:touch; }
 .cdx-group { margin:10px 8px 4px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
-.cdx-thread { display:flex; align-items:center; gap:8px; width:100%; min-height:42px; padding:7px 10px; border:none; border-radius:12px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); text-align:left; cursor:pointer; font-size:13.5px; line-height:20px; }
+.cdx-thread { display:flex; align-items:center; gap:0; width:100%; min-height:42px; padding:0; border:none; border-radius:12px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:13.5px; line-height:20px; }
 .cdx-thread:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
 .cdx-thread.selected { background:rgba(38,49,72,.06); }
+.cdx-thread-open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; min-height:42px; padding:7px 4px 7px 10px; border:none; border-radius:12px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.cdx-thread-pinbtn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:28px; height:28px; min-width:28px; margin-right:6px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; opacity:0; pointer-events:none; transition:opacity .12s ease, background .12s ease, color .12s ease; }
+.cdx-thread-pinbtn.pinned { opacity:1; pointer-events:auto; color:var(--dsw-alias-state-business-primary,#4176e6); }
+.cdx-thread:focus-within .cdx-thread-pinbtn { opacity:1; pointer-events:auto; }
 .cdx-thread-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cdx-thread-pin { display:inline-flex; align-items:center; flex:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
@@ -224,6 +227,9 @@ const CSS = `
 @media (hover: hover) {
   .cdx-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+  .cdx-thread:hover .cdx-thread-pinbtn { opacity:1; pointer-events:auto; }
+  .cdx-thread-pinbtn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-thread-pinbtn.pinned:hover { color:var(--dsw-alias-state-business-primary,#4176e6); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-cwd-chip:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-jump-bottom.cdx-jump-bottom:not(:disabled):hover { background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); border-color:var(--dsw-alias-border-l2,rgba(0,0,0,.12)); }
@@ -250,7 +256,9 @@ const CSS = `
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
   .cdx-search { margin-top:10px; height:40px; padding:0 10px; }
   .cdx-search input { align-self:stretch; height:100%; font-size:16px; }
-  .cdx-thread { min-height:52px; padding:10px 12px; border-radius:12px; }
+  .cdx-thread { min-height:52px; padding:0; border-radius:12px; }
+  .cdx-thread-open { min-height:52px; padding:10px 4px 10px 12px; }
+  .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; margin-right:6px; border-radius:10px; }
   .cdx-thread-title { font-size:14px; line-height:21px; }
   .cdx-load-more.cdx-load-more { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-side-foot { padding:10px 14px 12px; }
@@ -298,8 +306,13 @@ const CSS = `
   .cdx-approvals .cdx-approval-btn { flex:1 1 auto; }
 }
 
+@media (hover: none) {
+  .cdx-thread-pinbtn { opacity:1; pointer-events:auto; }
+}
+
 @media (pointer: coarse) {
   .cdx-textarea, .cdx-search input, .cdx-cwd-field input, .cdx-question-input input, .cdx-cwd-input input { font-size:16px; }
+  .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; border-radius:10px; }
 }
 `
 
@@ -1608,6 +1621,7 @@ function CodexPage() {
   const textareaRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
+  const pinFocusRequestRef = useRef(null)
   const searchQuery = search.trim()
 
   const storeDraft = (key, value) => {
@@ -1693,6 +1707,18 @@ function CodexPage() {
     }
   }, [searchQuery])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
+  useEffect(() => {
+    const id = pinFocusRequestRef.current
+    if (!id) return
+    pinFocusRequestRef.current = null
+    const buttons = document.querySelectorAll('button.cdx-thread-pinbtn')
+    for (const button of buttons) {
+      if (button.getAttribute('data-thread-id') === id) {
+        button.focus({ preventScroll: true })
+        break
+      }
+    }
+  }, [pinnedIds])
   useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
   useEffect(() => {
     const onStorage = (event) => {
@@ -3130,21 +3156,35 @@ function CodexPage() {
           h('div', { className: 'cdx-group' }, group.label),
           group.items.map((thread) => {
             const pendingCount = pendingThreadCounts.get(thread.id) || 0
-            return h('button', {
+            const pinned = pinnedSet.has(thread.id)
+            return h('div', {
               key: thread.id,
-              type: 'button',
-              className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}`,
-              onClick: () => { void openThread(thread.id) },
-              title: threadTitle(thread),
+              className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}${pinned ? ' pinned' : ''}`,
             },
-              h('span', { className: 'cdx-thread-main' },
-                h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
-                h('span', { className: 'cdx-thread-meta' },
-                  pinnedSet.has(thread.id) ? h('span', { className: 'cdx-thread-pin', role: 'img', title: '已置顶', 'aria-label': '已置顶' }, h(P.IconPinFillRegular, { size: 11 })) : null,
-                  pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
-                  thread.model ? h('span', null, thread.model) : null,
-                  thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
-              h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt)))
+              h('button', {
+                type: 'button',
+                className: 'cdx-thread-open',
+                onClick: () => { void openThread(thread.id) },
+                title: threadTitle(thread),
+              },
+                h('span', { className: 'cdx-thread-main' },
+                  h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
+                  h('span', { className: 'cdx-thread-meta' },
+                    pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
+                    thread.model ? h('span', null, thread.model) : null,
+                    thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
+                h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt))),
+              h('button', {
+                type: 'button',
+                className: `cdx-thread-pinbtn${pinned ? ' pinned' : ''}`,
+                'data-thread-id': thread.id,
+                'aria-label': `${pinned ? '取消置顶' : '置顶对话'}：${threadTitle(thread)}`,
+                title: `${pinned ? '取消置顶' : '置顶对话'}：${threadTitle(thread)}`,
+                onClick: (event) => {
+                  if (event && event.detail === 0) pinFocusRequestRef.current = thread.id
+                  togglePinned(thread.id)
+                },
+              }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 15 })))
           }))),
         !listError && searchQuery === '' && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
           loadMoreError ? h('div', { className: 'cdx-list-more-error', role: 'alert' }, `加载更多失败：${loadMoreError}`) : null,
