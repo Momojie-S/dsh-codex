@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Embeds a Codex chat page in DSH Web backed by an independent Codex app-server, and exposes the codex CLI as Agent tools. Codex owns all conversations and history.",
+    "detail": "docs/DETAIL.md"
+  }
+}

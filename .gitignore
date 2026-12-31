@@ -1,0 +1,7 @@
+node_modules/
+lib/
+lib-tmp/
+lib-old/
+.temp/
+*.log
+.env

@@ -1,0 +1,11 @@
+# @momojie-s/dsh-codex 组合包 patch 层：插件行 id 为 codex。
+# 宿主半部连接独立运行的 Codex app-server（默认 ws://127.0.0.1:21015），并把 codex CLI 封成 Agent 工具；
+# 客户端半部在 DSH Web 的侧边栏加 Codex 入口，渲染一套独立的 Codex 对话页面。
+# 代理不在插件里配置：Codex 服务端自己经 ~/.codex/.env 指向 workbench 出口网关 127.0.0.1:21013。
+- insert:
+    - id: codex
+      name: '@momojie-s/dsh-codex'
+      config:
+        appServerUrl: ws://127.0.0.1:21015  # 独立 Codex app-server 的 WebSocket 地址；留空则 CLI 工具走本地模式
+        codexBin: codex                      # codex CLI 可执行文件名或绝对路径（Windows 下可用 codex / codex.cmd）
+        defaultCwd: ''                       # 页面新建对话的默认工作目录；空 = 当前用户主目录
