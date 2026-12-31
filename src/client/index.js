@@ -118,9 +118,19 @@ const CSS = `
 .cdx-welcome-title { font-size:22px; line-height:30px; font-weight:600; letter-spacing:.2px; margin-bottom:6px; }
 .cdx-welcome-sub { font-size:13px; line-height:22px; color:var(--dsw-alias-label-tertiary,#81858c); max-width:460px; }
 .cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; min-width:0; }
+.cdx-msg-user-stack { display:flex; flex-direction:column; align-items:flex-end; gap:2px; max-width:72%; min-width:0; }
+.cdx-msg-user-stack .cdx-bubble { max-width:100%; }
 .cdx-msg-pending { opacity:.72; }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
+.cdx-msg-meta { display:flex; align-items:center; gap:8px; margin-bottom:2px; min-width:0; }
+.cdx-item-time { flex:none; color:var(--dsw-alias-label-tertiary,#81858c); font:var(--dsw-font-xxs-12,12px/16px sans-serif); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cdx-msg-user-stack .cdx-item-time { padding-right:4px; }
+.cdx-tool-accessory { display:inline-flex; align-items:center; gap:6px; flex:none; }
+.cdx-card-meta { display:flex; justify-content:flex-end; align-items:center; padding:0 2px 2px; min-width:0; }
+.cdx-terminal-wrap .cdx-card-meta + .cdx-terminal { margin-top:0; }
+.cdx-web-wrap { margin-top:16px; min-width:0; }
+.cdx-web-wrap .cdx-card-meta + .cdx-web-block { margin-top:0; }
 .cdx-markdown { min-width:0; }
 .cdx-markdown img[data-cdx-image-link] { cursor:pointer; }
 .cdx-markdown img[data-cdx-image-link]:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:2px; border-radius:4px; }
@@ -277,6 +287,7 @@ const CSS = `
   .cdx-welcome { padding:14vh 12px 32px; }
   .cdx-welcome-title { font-size:20px; }
   .cdx-msg-user { margin-top:6px; }
+  .cdx-msg-user-stack { max-width:88%; }
   .cdx-bubble { max-width:88%; }
   .cdx-msg-assistant { margin-top:14px; line-height:23px; }
   .cdx-msg-action.cdx-msg-action { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
@@ -362,10 +373,25 @@ async function postRespond(body) {
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
 const CHAT_PREFS_STORAGE_KEY = 'dsh-codex-chat-prefs-v1'
+const MESSAGE_TIMES_STORAGE_KEY = 'dsh-codex-message-times-v1'
+const MESSAGE_TIMES_LIMIT = 2000
 const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
 const SEARCH_DEBOUNCE_MS = 250
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
+function createMessageTimeFormatter(options) {
+  try {
+    return typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+      ? new Intl.DateTimeFormat(undefined, options)
+      : null
+  } catch {
+    return null
+  }
+}
+const MESSAGE_TIME_FORMAT = createMessageTimeFormatter({
+  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+const MESSAGE_TIME_DETAIL_FORMAT = createMessageTimeFormatter({ dateStyle: 'full', timeStyle: 'long' })
 
 function loadStoredIdList(key) {
   try {
@@ -418,6 +444,119 @@ function saveChatPrefs(prefs) {
 function isToolActivityItem(item) {
   if (!item || typeof item !== 'object') return false
   return !(typeof item.type === 'string' && NON_TOOL_ACTIVITY_TYPES.has(item.type))
+}
+
+function formatMessageTime(ms, detail = false) {
+  const date = new Date(ms)
+  try {
+    const formatter = detail ? MESSAGE_TIME_DETAIL_FORMAT : MESSAGE_TIME_FORMAT
+    if (formatter) return formatter.format(date)
+    return date.toLocaleString()
+  } catch {
+    return date.toLocaleString()
+  }
+}
+
+function messageTimeKey(threadId, turnId, itemId) {
+  return JSON.stringify([String(threadId), String(turnId), String(itemId)])
+}
+
+function loadStoredMessageTimes() {
+  const times = new Map()
+  try {
+    if (typeof localStorage === 'undefined') return times
+    const raw = localStorage.getItem(MESSAGE_TIMES_STORAGE_KEY)
+    if (!raw) return times
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return times
+    for (const record of parsed.slice(-MESSAGE_TIMES_LIMIT)) {
+      if (!Array.isArray(record)) continue
+      const [key, at] = record
+      if (typeof key !== 'string' || key === '' || key.length > 1024 || typeof at !== 'number' || !Number.isFinite(at)) continue
+      if (Number.isNaN(new Date(at).getTime())) continue
+      times.set(key, at)
+    }
+  } catch { /* 浏览器禁用存储时仅使用原生消息时间 */ }
+  return times
+}
+
+function saveStoredMessageTimes(times) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(MESSAGE_TIMES_STORAGE_KEY, JSON.stringify([...times]))
+  } catch { /* 写入失败时保留内存中的已恢复时间 */ }
+}
+
+function rememberStoredMessageTime(times, key, at) {
+  if (typeof key !== 'string' || key === '' || key.length > 1024 || typeof at !== 'number' || !Number.isFinite(at)) return false
+  if (times.get(key) === at) return false
+  times.set(key, at)
+  while (times.size > MESSAGE_TIMES_LIMIT) times.delete(times.keys().next().value)
+  return true
+}
+
+function parseExactMessageTimestamp(value) {
+  let numeric = null
+  if (typeof value === 'number') numeric = value
+  else if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return null
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) numeric = Number(trimmed)
+    else {
+      const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})$/i.exec(trimmed)
+      if (!iso) return null
+      const year = Number(iso[1])
+      const month = Number(iso[2])
+      const day = Number(iso[3])
+      const hour = Number(iso[4])
+      const minute = Number(iso[5])
+      const second = iso[6] === undefined ? 0 : Number(iso[6])
+      if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return null
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+      const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+      if (day < 1 || day > maxDay) return null
+      const parsed = Date.parse(trimmed)
+      return Number.isFinite(parsed) ? parsed : null
+    }
+  }
+  if (numeric === null || !Number.isFinite(numeric)) return null
+  const ms = Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric
+  return Number.isNaN(new Date(ms).getTime()) ? null : ms
+}
+
+function exactItemTimeMs(item) {
+  const rec = asRecord(item)
+  if (!rec) return null
+  if (rec.timestampSource && rec.timestampSource !== 'message') return null
+  for (const value of [rec.createdAt, rec.timestamp, rec.startedAt, rec.startedAtMs, rec.completedAtMs]) {
+    const parsed = parseExactMessageTimestamp(value)
+    if (parsed !== null) return parsed
+  }
+  return null
+}
+
+function itemMessageTimeMs(threadId, turnId, item, storedTimes) {
+  const native = exactItemTimeMs(item)
+  if (native !== null) return native
+  if (!storedTimes || typeof threadId !== 'string' || typeof turnId !== 'string' || !item || typeof item.id !== 'string' || item.id === '') return null
+  const stored = storedTimes.get(messageTimeKey(threadId, turnId, item.id))
+  return typeof stored === 'number' && Number.isFinite(stored) ? stored : null
+}
+
+function recordActiveMessageTimes(thread, times) {
+  if (!thread || typeof thread.id !== 'string' || thread.id === '') return false
+  const turns = Array.isArray(thread.turns) ? thread.turns : []
+  let changed = false
+  for (const turn of turns) {
+    if (!turn || typeof turn.id !== 'string' || turn.id === '') continue
+    const items = Array.isArray(turn.items) ? turn.items : []
+    for (const item of items) {
+      if (!item || typeof item.id !== 'string' || item.id === '') continue
+      const at = exactItemTimeMs(item)
+      if (at === null) continue
+      if (rememberStoredMessageTime(times, messageTimeKey(thread.id, turn.id, item.id), at)) changed = true
+    }
+  }
+  return changed
 }
 
 function normalizeLocalMarkdownPath(value) {
@@ -875,8 +1014,26 @@ function badgeForStatus(status) {
   return [String(status || ''), 'neutral']
 }
 
-function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, children, className, running }) {
+function ItemTime({ ms, className }) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime())) return null
+  const detail = formatMessageTime(ms, true)
+  return h('time', {
+    className: `cdx-item-time${className ? ' ' + className : ''}`,
+    dateTime: date.toISOString(),
+    title: `消息时间：${detail}`,
+    'aria-label': `消息时间：${detail}`,
+  }, formatMessageTime(ms, false))
+}
+
+function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, children, className, running, timeMs }) {
   const [open, setOpen] = useState(defaultOpen)
+  const accessory = timeMs != null || badge
+    ? h('span', { className: 'cdx-tool-accessory' },
+      timeMs != null ? h(ItemTime, { ms: timeMs }) : null,
+      badge ? h(P.Tag, { tone: tone || 'neutral', className: 'cdx-tool-badge' }, badge) : null)
+    : undefined
   return h('div', { className: `cdx-tool-card${className ? ' ' + className : ''}` },
     h(P.DisclosureRow, {
       icon,
@@ -887,7 +1044,7 @@ function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, ch
       running: Boolean(running),
       onToggle: () => setOpen((value) => !value),
       collapsedContent: sub ? h('span', { className: 'cdx-tool-sub' }, sub) : undefined,
-      headerAccessory: badge ? h(P.Tag, { tone: tone || 'neutral', className: 'cdx-tool-badge' }, badge) : undefined,
+      headerAccessory: accessory,
     }, open ? h('div', { className: 'cdx-tool-body' }, children) : undefined))
 }
 
@@ -1002,7 +1159,7 @@ function MarkdownContent({ text, streaming = false, variant, cwd }) {
     }, h(P.MarkdownText, { text: text || '', streaming, variant, labels: MARKDOWN_LABELS, pathImages })))
 }
 
-function ReasoningItem({ item, running, cwd }) {
+function ReasoningItem({ item, running, cwd, timeMs }) {
   const [open, setOpen] = useState(false)
   const summaryFinal = joinTextParts(item.summary)
   const contentFinal = joinTextParts(item.content)
@@ -1026,13 +1183,14 @@ function ReasoningItem({ item, running, cwd }) {
       collapsedContent: preview !== ''
         ? h('span', { className: 'cdx-reasoning-preview' }, running ? h(P.TextShimmer, null, preview) : preview)
         : undefined,
+      headerAccessory: timeMs != null ? h(ItemTime, { ms: timeMs }) : undefined,
     }, open
       ? h('div', { className: 'cdx-reasoning-text' },
         text !== '' ? h(MarkdownContent, { text, variant: 'compact', cwd }) : null)
       : undefined))
 }
 
-function CommandExecutionItem({ item }) {
+function CommandExecutionItem({ item, timeMs }) {
   const status = item.status
   const running = status === 'inProgress'
   const exitCode = typeof item.exitCode === 'number'
@@ -1041,6 +1199,7 @@ function CommandExecutionItem({ item }) {
   const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : undefined
   const command = typeof item.command === 'string' ? item.command : ''
   return h('div', { className: 'cdx-terminal-wrap' },
+    timeMs != null ? h('div', { className: 'cdx-card-meta' }, h(ItemTime, { ms: timeMs })) : null,
     h(P.TerminalBlock, {
       command,
       cwd: typeof item.cwd === 'string' && item.cwd !== '' ? item.cwd : undefined,
@@ -1055,7 +1214,7 @@ function CommandExecutionItem({ item }) {
     status === 'failed' && exitCode === null ? h('div', { className: 'cdx-tool-note' }, '执行失败（未返回退出码）') : null)
 }
 
-function FileChangeItem({ item }) {
+function FileChangeItem({ item, timeMs }) {
   const [label, tone] = badgeForStatus(item.status)
   const changes = Array.isArray(item.changes) ? item.changes : []
   const paths = changes.map((c) => c && c.path).filter(Boolean)
@@ -1066,6 +1225,7 @@ function FileChangeItem({ item }) {
     badge: label || null,
     tone,
     defaultOpen: false,
+    timeMs,
   },
     changes.map((change, index) => {
       const rec = asRecord(change) || {}
@@ -1112,7 +1272,7 @@ function JsonPreview({ label, payload }) {
   })
 }
 
-function ToolCallItem({ item }) {
+function ToolCallItem({ item, timeMs }) {
   const [label, tone] = badgeForStatus(item.status)
   const isMcp = item.type === 'mcpToolCall'
   const name = isMcp
@@ -1125,6 +1285,7 @@ function ToolCallItem({ item }) {
     badge: typeof item.status === 'string' ? label : null,
     tone,
     defaultOpen: false,
+    timeMs,
   },
     item.arguments !== undefined ? h(JsonPreview, { label: '参数', payload: item.arguments }) : null,
     item.error !== undefined ? h(JsonPreview, { label: '错误', payload: item.error }) : null,
@@ -1150,35 +1311,42 @@ function webSearchSources(item) {
   return out
 }
 
-function WebSearchItem({ item }) {
+function WebSearchItem({ item, timeMs }) {
   const action = asRecord(item.action) || {}
   const query = typeof item.query === 'string' ? item.query : (typeof action.query === 'string' ? action.query : '')
   const sources = webSearchSources(item)
   if (sources.length > 0) {
-    return h(P.WebBlock, {
+    const block = h(P.WebBlock, {
       kind: 'search',
       sources,
       truncated: Boolean(item.truncated),
       labels: WEB_BLOCK_LABELS,
+      className: 'cdx-web-block',
     })
+    if (timeMs == null) return block
+    return h('div', { className: 'cdx-web-wrap' },
+      h('div', { className: 'cdx-card-meta' }, h(ItemTime, { ms: timeMs })),
+      block)
   }
   return h(DisclosureCard, {
     icon: h(P.IconGlobeOutlineRegular, { size: 16 }),
     title: '网页搜索',
     sub: query,
     defaultOpen: false,
+    timeMs,
   },
     item.results !== undefined
       ? h(JsonPreview, { label: '搜索结果', payload: item.results })
       : h('div', { className: 'cdx-tool-note' }, '没有搜索结果'))
 }
 
-function PlanItem({ item, cwd }) {
+function PlanItem({ item, cwd, timeMs }) {
   return h(DisclosureCard, {
     icon: h(P.IconPlanOutlineRegular, { size: 16 }),
     title: '计划',
     badge: null,
     defaultOpen: true,
+    timeMs,
   },
     typeof item.text === 'string' && item.text !== ''
       ? h(MarkdownContent, { text: item.text, variant: 'compact', cwd })
@@ -1188,35 +1356,39 @@ function PlanItem({ item, cwd }) {
 function renderItem(item, key, ctx) {
   if (!item || typeof item !== 'object') return null
   const streaming = Boolean(ctx && ctx.streaming)
+  const timeMs = ctx && typeof ctx.timeMs === 'number' && Number.isFinite(ctx.timeMs) ? ctx.timeMs : null
   switch (item.type) {
     case 'userMessage': {
       const text = joinTextParts(item.content)
       return h('div', { className: 'cdx-msg-user', key },
-        h(P.UserMessageBubble, { className: 'cdx-bubble' }, text))
+        h('div', { className: 'cdx-msg-user-stack' },
+          timeMs !== null ? h(ItemTime, { ms: timeMs }) : null,
+          h(P.UserMessageBubble, { className: 'cdx-bubble' }, text)))
     }
     case 'agentMessage':
       return h('div', { className: 'cdx-msg-assistant', key },
+        timeMs !== null ? h('div', { className: 'cdx-msg-meta' }, h(ItemTime, { ms: timeMs })) : null,
         h(MarkdownContent, { text: typeof item.text === 'string' ? item.text : '', streaming, cwd: ctx && ctx.cwd }),
         ctx && ctx.actions ? ctx.actions : null)
     case 'reasoning':
-      return h(ReasoningItem, { key, item, running: streaming, cwd: ctx && ctx.cwd })
+      return h(ReasoningItem, { key, item, running: streaming, cwd: ctx && ctx.cwd, timeMs })
     case 'commandExecution':
-      return h(CommandExecutionItem, { key, item })
+      return h(CommandExecutionItem, { key, item, timeMs })
     case 'fileChange':
-      return h(FileChangeItem, { key, item })
+      return h(FileChangeItem, { key, item, timeMs })
     case 'mcpToolCall':
     case 'dynamicToolCall':
-      return h(ToolCallItem, { key, item })
+      return h(ToolCallItem, { key, item, timeMs })
     case 'webSearch':
-      return h(WebSearchItem, { key, item })
+      return h(WebSearchItem, { key, item, timeMs })
     case 'plan':
-      return h(PlanItem, { key, item, cwd: ctx && ctx.cwd })
+      return h(PlanItem, { key, item, cwd: ctx && ctx.cwd, timeMs })
     case 'contextCompaction':
-      return h('div', { className: 'cdx-turn-note', key }, '上下文已压缩')
+      return h('div', { className: 'cdx-turn-note', key }, '上下文已压缩', timeMs !== null ? h(ItemTime, { ms: timeMs }) : null)
     case 'enteredReviewMode':
-      return h('div', { className: 'cdx-turn-note', key }, '进入代码审查')
+      return h('div', { className: 'cdx-turn-note', key }, '进入代码审查', timeMs !== null ? h(ItemTime, { ms: timeMs }) : null)
     case 'exitedReviewMode':
-      return h('div', { className: 'cdx-turn-note', key }, '退出代码审查')
+      return h('div', { className: 'cdx-turn-note', key }, '退出代码审查', timeMs !== null ? h(ItemTime, { ms: timeMs }) : null)
     case 'collabAgentToolCall':
     case 'subAgentActivity':
       return h(DisclosureCard, {
@@ -1225,6 +1397,7 @@ function renderItem(item, key, ctx) {
         title: item.type === 'collabAgentToolCall' ? '子任务' : '子智能体活动',
         sub: item.tool || item.kind || item.agentPath || '',
         defaultOpen: false,
+        timeMs,
       }, h(JsonPreview, { label: '详情', payload: item }))
     default:
       return h(DisclosureCard, {
@@ -1232,6 +1405,7 @@ function renderItem(item, key, ctx) {
         icon: h(P.IconTerminalOutlineRegular, { size: 16 }),
         title: item.type || '未知条目',
         defaultOpen: false,
+        timeMs,
       }, h(JsonPreview, { label: '详情', payload: item }))
   }
 }
@@ -1870,6 +2044,8 @@ function CodexPage() {
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
   const pinFocusRequestRef = useRef(null)
+  const messageTimesRef = useRef(null)
+  if (messageTimesRef.current === null) messageTimesRef.current = loadStoredMessageTimes()
   const searchQuery = search.trim()
 
   const storeDraft = (key, value) => {
@@ -2456,7 +2632,10 @@ function CodexPage() {
       case 'item/started': {
         if (params.item) reconcilePendingSteerItem(params.threadId, params.turnId, params.item)
         if (params.threadId !== activeId || !params.turnId || !params.item) return
-        const incoming = params.item
+        const incoming = { ...params.item }
+        if (incoming.startedAtMs == null && typeof params.startedAtMs === 'number' && Number.isFinite(params.startedAtMs)) {
+          incoming.startedAtMs = params.startedAtMs
+        }
         setActiveThread((prev) => {
           if (!prev || prev.id !== params.threadId) return prev
           return mergeItem(prev, params.turnId, incoming, (existing) => {
@@ -2476,10 +2655,21 @@ function CodexPage() {
       case 'item/completed': {
         if (params.item) reconcilePendingSteerItem(params.threadId, params.turnId, params.item)
         if (params.threadId !== activeId || !params.turnId || !params.item) return
-        const incoming = params.item
+        const incoming = { ...params.item }
+        if (incoming.completedAtMs == null && typeof params.completedAtMs === 'number' && Number.isFinite(params.completedAtMs)) {
+          incoming.completedAtMs = params.completedAtMs
+        }
         setActiveThread((prev) => {
           if (!prev || prev.id !== params.threadId) return prev
-          return mergeItem(prev, params.turnId, incoming, () => asRecord(incoming))
+          return mergeItem(prev, params.turnId, incoming, (existing) => {
+            const next = { ...incoming }
+            const previous = asRecord(existing)
+            if (!previous) return next
+            for (const field of ['createdAt', 'timestamp', 'startedAt', 'startedAtMs', 'completedAtMs', 'timestampSource']) {
+              if (next[field] == null && previous[field] != null) next[field] = previous[field]
+            }
+            return next
+          })
         })
         return
       }
@@ -3148,6 +3338,13 @@ function CodexPage() {
     return () => el.removeEventListener('cdx-media-load', handleMediaLayout)
   }, [])
 
+  // 只记录条目自身携带的精确时间；不把会话/回合/浏览器接收时间当成消息时间。
+  useEffect(() => {
+    const thread = activeThread
+    if (!thread) return
+    if (recordActiveMessageTimes(thread, messageTimesRef.current)) saveStoredMessageTimes(messageTimesRef.current)
+  }, [activeThread])
+
   const handleScroll = (event) => {
     const el = event.currentTarget
     if (el.clientHeight === 0 || el.scrollHeight === 0) return
@@ -3349,7 +3546,8 @@ function CodexPage() {
         visibleItemCount += 1
         const streaming = running && isLastTurn && i === items.length - 1
         const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
-        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '' })
+        const timeMs = itemMessageTimeMs(thread.id, turn.id, item, messageTimesRef.current)
+        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '', timeMs })
         if (node) nodes.push(node)
       }
       for (const pendingSteer of pendingSteers) {
