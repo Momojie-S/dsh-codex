@@ -57,6 +57,8 @@ test('CodexBridge: handshake, request/response, notifications, server requests a
     await wait(5)
     assert.equal(bridge.snapshot().state, 'ready')
     assert.equal(bridge.snapshot().codexHome, 'C:\\fake-codex')
+    assert.equal(socket.sent[0].method, 'initialize')
+    assert.deepEqual(socket.sent[0].params.capabilities, { experimentalApi: true })
     assert.equal(socket.sent[1].method, 'initialized')
 
     const pending = bridge.request('thread/list', { limit: 2 })
@@ -87,6 +89,12 @@ test('CodexBridge: handshake, request/response, notifications, server requests a
     assert.deepEqual(answer, { id: 77, result: { decision: 'accept' } })
     assert.equal(bridge.pendingRequests().length, 0)
     assert.equal(bridge.respond(serverRequest.request.requestId, {}), false)
+
+    socket.deliver({ id: 80, method: 'item/permissions/requestApproval', params: { threadId: 't1', permissions: { network: { enabled: true } } } })
+    const permissionRequest = bridge.pendingRequests()[0]
+    assert.equal(permissionRequest.method, 'item/permissions/requestApproval')
+    assert.equal(bridge.respond(permissionRequest.requestId, { permissions: { network: { enabled: true } }, scope: 'turn' }), true)
+    assert.deepEqual(socket.sent.find((message) => message.id === 80), { id: 80, result: { permissions: { network: { enabled: true } }, scope: 'turn' } })
 
     socket.deliver({ id: 78, method: 'item/fileChange/requestApproval', params: { threadId: 't1' } })
     const pendingRequest = bridge.pendingRequests()[0]

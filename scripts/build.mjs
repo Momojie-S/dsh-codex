@@ -51,8 +51,13 @@ await writeFile(join(stage, 'client.js'), bundle, 'utf8')
   const desc = loadCalls[0]
   if (desc === undefined) throw new Error('no __ModuleLoader__.load call')
   if (desc.id !== pkgName) throw new Error(`client bundle id mismatch: ${desc.id} !== ${pkgName}`)
+  const componentStub = new Proxy({}, {
+    get: (_target, prop) => (prop === '__esModule' ? false : function PrimitiveStub() { return null }),
+  })
   const fakeRequire = (spec) => {
     if (spec === 'react') return reactStub
+    // 平台基线外部：shell 的模块表提供官方组件库，gate 只验证模块能注册，不渲染组件。
+    if (spec === '@deepseek-ai/dsh-client-ui-primitives') return componentStub
     throw new Error(`client gate: unexpected require "${spec}"`)
   }
   const factoryModule = { exports: {} }

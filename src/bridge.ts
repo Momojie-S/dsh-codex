@@ -282,7 +282,10 @@ export class CodexBridge {
     try {
       const result = await this.sendRequest(
         'initialize',
-        { clientInfo: { name: 'dsh_codex', title: 'DSH Codex', version: '0.1.0' } },
+        {
+          clientInfo: { name: 'dsh_codex', title: 'DSH Codex', version: '0.2.0' },
+          capabilities: { experimentalApi: true },
+        },
         HANDSHAKE_TIMEOUT_MS,
       )
       if (generation !== this.generation) return

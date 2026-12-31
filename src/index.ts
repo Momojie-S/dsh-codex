@@ -36,30 +36,8 @@ export const Config = z.object({
 
 const BASE = '/api/plugin-codex'
 const DEFAULT_APP_SERVER_URL = 'ws://127.0.0.1:21015'
-const MAX_BODY_BYTES = 2 * 1024 * 1024
-
-/** 浏览器页面允许调用的 Codex JSON-RPC 方法白名单。 */
-const ALLOWED_RPC_METHODS = new Set([
-  'thread/start',
-  'thread/resume',
-  'thread/fork',
-  'thread/list',
-  'thread/read',
-  'thread/loaded/list',
-  'thread/archive',
-  'thread/unarchive',
-  'thread/name/set',
-  'thread/turns/list',
-  'thread/items/list',
-  'thread/items/read',
-  'turn/start',
-  'turn/steer',
-  'turn/interrupt',
-  'model/list',
-  'account/read',
-  'collaborationMode/list',
-  'config/read',
-])
+const MAX_BODY_BYTES = 8 * 1024 * 1024
+const PLUGIN_VERSION = '0.2.0'
 
 function logOf(ctx: Context): (level: 'info' | 'warn' | 'error', message: string) => void {
   return (level, message) => {
@@ -159,7 +137,7 @@ export function apply(ctx: Context, config: Config): void {
         codexBin: codexBin(),
         defaultCwd: defaultCwd(),
       },
-      plugin: { name: '@momojie-s/dsh-codex', version: '0.1.0' },
+      plugin: { name: '@momojie-s/dsh-codex', version: PLUGIN_VERSION },
     })
   }
 
@@ -200,11 +178,13 @@ export function apply(ctx: Context, config: Config): void {
       return
     }
     const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
-    const method = typeof record.method === 'string' ? record.method : ''
-    if (method === '' || !ALLOWED_RPC_METHODS.has(method)) {
-      sendJson(res, 400, { ok: false, error: `不支持的方法：${method || '(空)'}` })
+    const method = typeof record.method === 'string' ? record.method.trim() : ''
+    if (method === '') {
+      sendJson(res, 400, { ok: false, error: 'method 必填' })
       return
     }
+    // 不维护 RPC 方法白名单：该路由与 DSH Web 其他接口共享同一套登录/鉴权，
+    // Codex 的新旧方法全部透传，功能面随 Codex 版本自动放开，不在插件侧阉割。
     const rawParams = record.params
     const params = rawParams !== null && typeof rawParams === 'object' && !Array.isArray(rawParams) ? rawParams : {}
     try {

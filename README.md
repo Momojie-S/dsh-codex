@@ -17,11 +17,17 @@
 
 打开 DSH Web，点左侧栏的 **Codex**：
 
-- 左侧是 Codex 会话列表（来自 Codex 服务端 `thread/list`，包含你手敲 `codex` CLI 产生的线程），可搜索的会话发现交给 `codex_threads` 工具；顶部有「新对话」和刷新按钮。
-- 右侧是对话区：流式回答、可展开的思考过程、命令执行卡片（命令、输出、退出码）、文件更改卡片、MCP 工具调用卡片；会话历史来自 `thread/read`。
-- 输入框支持 `Enter` 发送、`Shift+Enter` 换行；回合进行中发送按钮变为停止按钮（`turn/interrupt`）。
-- 新对话可以填工作目录（默认取配置 `defaultCwd`，空则用户主目录）并选择模型（来自 `model/list`）。
-- Codex 发来的审批请求（命令执行、文件改动）会显示在输入框上方，可选允许 / 本会话内允许 / 拒绝 / 中止回合。暂不支持的请求（权限、提问等）会提示到 Codex CLI 中处理并回绝，不会静默挂起。
+- **会话列表**：来自 Codex 服务端 `thread/list`（包含你手敲 `codex` CLI 产生的线程），按今天/昨天/最近 7 天/更早分组；支持搜索框过滤、刷新、「新对话」。打开会话后，标题右侧的「会话操作」菜单可重命名、分叉对话、归档或删除对话。
+- **对话区**：流式回答、可展开的思考过程、命令执行卡片（命令、输出、退出码、复制）、文件更改卡片（官方 diff 代码块）、MCP/动态工具调用卡片、网页搜索卡片；会话历史来自 `thread/resume` / `thread/read`。渲染与交互控件直接使用 DSH 官方组件库 `@deepseek-ai/dsh-client-ui-primitives`（MarkdownText、UserMessageBubble、TerminalBlock、DisclosureRow、CodeBlock、JsonBlock、WebBlock、Menu、Button、Input、Tag、StateDot、Modal、Tooltip、权限图标等）。
+- **输入框**：`Enter` 发送、`Shift+Enter` 换行；回合进行中发送按钮变为停止按钮（`turn/interrupt`）。新对话可填工作目录。
+- **模式选择**：输入框元信息区提供 Codex 权限模式菜单——「只读」（`:read-only` + `never`）、「工作区内修改」（`:workspace` + `on-request`）、「完全访问」（`:danger-full-access` + `never`）；服务端返回的自定义权限档案也会列在菜单里。切换后的模式在当前线程后续回合生效。另有模型选择、推理强度选择，以及可用的 Codex **计划模式**开关（`collaborationMode: plan/default`）。
+- **审批与提问**：Codex 发来的请求显示在输入框上方并按服务端给出的选项渲染按钮：
+  - 命令执行审批：按服务端 `availableDecisions` 提供允许、本会话内允许、拒绝、中止回合、始终允许此类命令（execpolicy 修订）、网络策略修订等决定；
+  - 文件改动审批：展示文件路径/diff（若条目已有）与允许/本会话允许/拒绝/中止；
+  - 额外权限请求（`item/permissions/requestApproval`）：以可读条目列出文件读取/写入路径与网络权限，可「允许」（本回合）、「本会话内允许」或「拒绝」；
+  - 提问请求（`item/tool/requestUserInput`）：渲染问题表单，支持选项单选、其他输入、密码输入和多问题，提交后把回答回传给模型；可跳过；
+  - 其它尚未提供专用表单的请求会显示详情并允许拒绝、提示到 Codex CLI 处理。
+- **移动端**：窄屏下自动改为单列——先显示整屏会话列表，点进会话或新建对话后切到整屏对话区，顶部有返回按钮；输入框控件自动换行、触控控件放大、文本输入使用 16px 字号避免移动端缩放，页面无横向滚动。
 
 ### 2. Agent 工具
 
@@ -64,6 +70,9 @@ node scripts/build.mjs
 node --test test-*.mjs
 ```
 
-- 临时实例 `http://127.0.0.1:3099` 与真实浏览器已实测：侧边栏入口、主面板渲染、连接状态、会话列表、打开历史（含用户/助手消息）、向已有会话发消息并流式渲染、新对话创建、思考卡片、命令执行卡片、停止按钮；独立 app-server 为 `127.0.0.1:21015` 常驻，状态接口 `/api/plugin-codex/status` 返回 `state: ready`。
-- 工具侧在独立脚本里对真实 app-server 跑通了 `runCodexExec`（`codex exec --remote` 新建与续接）并返回正确 `threadId` 与最终答复；`codex_threads` 与 CLI 参数/输出解析由单元测试覆盖。
+- `node scripts/build.mjs` 成功；9 项单元测试通过（CLI 参数与 JSONL 解析、假 CLI 子进程、工具注册与摘要、桥接握手含 `experimentalApi` 能力、请求/通知/权限审批应答/断线）。
+- 临时实例 `http://127.0.0.1:3099` + 真实 Codex app-server 已用调试浏览器验证：侧边栏入口、连接与状态、会话列表与搜索、打开历史、发消息流式渲染、官方 Markdown/气泡/TerminalBlock 渲染、权限模式选择（`thread/resume` 实测返回 `:read-only` + `never`）、模型与推理强度菜单、计划模式开关、`requestUserInput` 表单（选择选项提交后模型继续并回复所选颜色）、命令审批卡片动态按钮与执行、重命名/分叉/删除对话。
+- 用 `ws://127.0.0.1:21016` 的假 app-server 验证了 `item/permissions/requestApproval` 卡片渲染与应答：勾选「本会话内允许」后收到 `scope: "session"` 的权限授予结果。
+- 移动端以 390×844 触控视口验证：列表/对话单列切换、返回按钮、输入框与选择器换行、无横向溢出、触控控件尺寸和 16px 输入字号。
+- 已知环境现象：S4U 后台会话下 Codex 沙箱命令偶尔报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，属 Codex 沙箱 runner 问题；UI 会如实显示失败卡片。
 - 设计说明见 [docs/design/overview.md](docs/design/overview.md)。

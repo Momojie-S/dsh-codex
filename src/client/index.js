@@ -6,150 +6,269 @@
  *  - main keyed slot `codex`: an independent Codex Web page that talks to the Host bridge at
  *    /api/plugin-codex (which forwards to the standalone Codex app-server over WebSocket).
  *
- * All conversation state and history belong to Codex. The visual language copies DSH Web:
- * same theme tokens, typography, spacing, user bubble / assistant markdown / composer card.
- * No Harness Client package is imported; React arrives through the loader's require().
+ * All conversation state and history belong to Codex. The interface builds on the shared
+ * `@deepseek-ai/dsh-client-ui-primitives` package (MarkdownText, TerminalBlock, Menu, Button, …)
+ * so its controls and rendering match DSH Web, and adapts to a single-column phone layout.
  */
 
 const react = require('react')
+const P = require('@deepseek-ai/dsh-client-ui-primitives')
 const { createElement: h, useState, useEffect, useRef, useCallback, useMemo, Component } = react
 
 const API = '/api/plugin-codex'
 const inject = ['slots']
 
+// ---------------------------------------------------------------- labels (stable identities)
+
+const CODE_TOOLBAR_LABELS = { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '不换行' }
+const MARKDOWN_LABELS = {
+  code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: CODE_TOOLBAR_LABELS },
+  footnotes: '脚注',
+}
+const TERMINAL_LABELS = {
+  commandLine: (line) => `第 ${line} 行命令`,
+  signal: (signal) => `信号 ${signal}`,
+  exitCode: (code) => `退出码 ${code}`,
+  noExitCode: '无退出码',
+  running: '进行中',
+  failed: '失败',
+  done: '完成',
+  copy: '复制',
+  copied: '已复制',
+  noOutput: '没有输出',
+  collapseAria: '收起终端输出',
+  collapse: '收起',
+  expandAria: (hidden) => `展开其余 ${hidden} 行`,
+  expand: (hidden) => `展开其余 ${hidden} 行`,
+}
+const WEB_BLOCK_LABELS = {
+  noResults: '没有搜索结果',
+  sourcesTruncated: '来源已截断',
+  http: 'HTTP',
+  contentTruncated: '内容已截断',
+  markdown: MARKDOWN_LABELS,
+}
+const DIFF_TRUNCATED = (total) => `已截断，共 ${total} 字符`
+
+// ---------------------------------------------------------------- CSS
+
 const CSS = `
-.cdx-root { display:flex; position:relative; height:100%; min-height:0; width:100%; background:var(--dsw-alias-bg-base,#fff); color:var(--dsw-alias-label-primary,#0f1115); font-family:inherit; font-size:14px; line-height:1.5; overflow:hidden; }
+.cdx-root { display:flex; position:relative; height:100%; min-height:0; width:100%; max-width:100%; background:var(--dsw-alias-bg-base,#fff); color:var(--dsw-alias-label-primary,#0f1115); font-family:inherit; font-size:14px; line-height:1.5; overflow:hidden; }
 .cdx-root * { box-sizing:border-box; }
 .cdx-root button, .cdx-root input, .cdx-root select, .cdx-root textarea { font-family:inherit; }
+.cdx-root button { -webkit-tap-highlight-color:transparent; }
 
 /* ---------------- inner thread list ---------------- */
-.cdx-side { width:264px; flex:none; display:flex; flex-direction:column; min-height:0; background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1,#f9fafb)); border-right:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
+.cdx-side { width:264px; flex:none; display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1,#f9fafb)); border-right:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
 .cdx-side-head { flex:none; padding:14px 12px 8px; }
-.cdx-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 4px 10px; }
+.cdx-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 4px 10px; gap:8px; }
 .cdx-brand { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; letter-spacing:.1px; color:var(--dsw-alias-label-primary,#0f1115); }
-.cdx-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
-.cdx-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
-.cdx-new-btn { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; height:38px; padding:8px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); font-size:14px; line-height:22px; cursor:pointer; transition:background .12s ease; }
-.cdx-new-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+.cdx-side-head-actions { display:flex; align-items:center; gap:2px; }
+.cdx-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-width:28px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
+.cdx-icon-btn.cdx-icon-btn { width:30px; height:30px; min-width:30px; padding:0; background:transparent; border:none; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-new-btn.cdx-new-btn { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; height:38px; padding:8px 12px; border-radius:12px; font-size:14px; line-height:22px; }
+.cdx-search { display:flex; width:100%; margin-top:8px; }
+.cdx-search input { font-size:13px; }
 .cdx-status-line { display:flex; align-items:center; gap:6px; padding:10px 6px 2px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
-.cdx-dot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-state-idle-primary,#81858c); flex:none; }
-.cdx-dot.ok { background:var(--dsw-alias-state-success-primary,#22a06b); }
-.cdx-dot.wait { background:var(--dsw-alias-state-warn-primary,#d89b1f); }
-.cdx-dot.bad { background:var(--dsw-alias-state-error-primary,#d64545); }
-.cdx-list { flex:1; min-height:0; overflow-y:auto; padding:4px 8px 12px; scrollbar-width:thin; }
+.cdx-pending-hint { display:flex; align-items:center; gap:6px; width:100%; margin-top:8px; padding:8px 10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:10px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; text-align:left; cursor:pointer; }
+.cdx-list { flex:1; min-height:0; overflow-y:auto; padding:4px 8px 12px; scrollbar-width:thin; -webkit-overflow-scrolling:touch; }
 .cdx-group { margin:10px 8px 4px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
-.cdx-thread { display:flex; align-items:center; gap:8px; width:100%; padding:7px 10px; border:none; border-radius:12px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); text-align:left; cursor:pointer; font-size:13.5px; line-height:20px; }
-.cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+.cdx-thread { display:flex; align-items:center; gap:8px; width:100%; min-height:42px; padding:7px 10px; border:none; border-radius:12px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); text-align:left; cursor:pointer; font-size:13.5px; line-height:20px; }
+.cdx-thread:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
 .cdx-thread.selected { background:rgba(38,49,72,.06); }
 .cdx-thread-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
 .cdx-side-foot { flex:none; padding:10px 16px 12px; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* ---------------- main column ---------------- */
 .cdx-main { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--dsw-alias-bg-base,#fff); }
-.cdx-header { flex:none; padding:10px 28px 0 20px; display:flex; flex-direction:column; }
-.cdx-title-row { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:30px; }
-.cdx-title-cluster { display:flex; align-items:center; gap:10px; min-width:0; }
-.cdx-title { font-size:14px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cdx-model-badge { flex:none; font-size:11.5px; line-height:18px; padding:1px 8px; border-radius:999px; color:var(--dsw-alias-label-secondary,#61666b); background:var(--dsw-alias-bg-module-platform,#f5f6f7); border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
-.cdx-header-right { flex:none; display:flex; align-items:center; gap:8px; }
-.cdx-conn { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-header { flex:none; padding:10px 28px 0 20px; display:flex; flex-direction:column; min-width:0; }
+.cdx-title-row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:30px; min-width:0; }
+.cdx-title-cluster { display:flex; align-items:center; gap:8px; min-width:0; flex:1; }
+.cdx-back-btn.cdx-back-btn { display:none; width:32px; height:32px; min-width:32px; padding:0; flex:none; }
+.cdx-title { font-size:14px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.cdx-model-badge.cdx-model-badge { flex:none; }
+.cdx-header-right { flex:none; display:flex; align-items:center; gap:4px; }
+.cdx-conn { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); white-space:nowrap; }
 .cdx-tabs { display:flex; align-items:center; gap:32px; margin-top:10px; padding-left:8px; height:25px; }
-.cdx-tab { position:relative; padding:10px 10px 9px; margin:-10px -10px 0; border:none; background:transparent; font-size:13px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); cursor:default; }
+.cdx-tab { position:relative; padding:10px 10px 9px; margin:-10px -10px 0; font-size:13px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); }
 .cdx-tab.active { color:var(--dsw-alias-state-business-primary,#4176e6); }
 
 /* ---------------- messages ---------------- */
-.cdx-scroll { flex:1; min-height:0; overflow-y:auto; padding:16px 32px 12px; scrollbar-width:thin; }
-.cdx-column { max-width:1760px; width:100%; margin:0 auto; padding-bottom:12px; }
+.cdx-scroll { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; padding:16px 32px 12px; scrollbar-width:thin; -webkit-overflow-scrolling:touch; }
+.cdx-column { max-width:1760px; width:100%; margin:0 auto; padding-bottom:12px; min-width:0; }
 .cdx-loading { padding:48px 0; text-align:center; font-size:13px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-welcome { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:16vh 20px 40px; color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-welcome-mark { margin-bottom:14px; color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-welcome-title { font-size:22px; line-height:30px; font-weight:600; letter-spacing:.2px; margin-bottom:6px; }
 .cdx-welcome-sub { font-size:13px; line-height:22px; color:var(--dsw-alias-label-tertiary,#81858c); max-width:460px; }
-.cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; }
-.cdx-bubble { max-width:72%; padding:10px 16px; border-radius:20px; background:var(--cdx-user-bubble,#edf3fe); color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere; }
-.cdx-msg-assistant { margin-top:16px; display:flex; flex-direction:column; gap:10px; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; min-width:0; }
+.cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
+.cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
-.cdx-turn-note { margin-top:8px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
-
-/* markdown */
-.cdx-md { font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-wrap:anywhere; }
-.cdx-md p { margin:0 0 14px; white-space:pre-wrap; }
-.cdx-md p:last-child { margin-bottom:0; }
-.cdx-md h1, .cdx-md h2, .cdx-md h3, .cdx-md h4 { margin:18px 0 8px; font-weight:600; line-height:1.4; }
-.cdx-md h1 { font-size:20px; } .cdx-md h2 { font-size:17px; } .cdx-md h3 { font-size:15px; } .cdx-md h4 { font-size:14px; }
-.cdx-md h1:first-child, .cdx-md h2:first-child, .cdx-md h3:first-child { margin-top:0; }
-.cdx-md ul, .cdx-md ol { margin:6px 0 14px; padding-left:22px; }
-.cdx-md li { margin:3px 0; }
-.cdx-md a { color:var(--dsw-alias-state-business-primary,#4176e6); text-decoration:none; }
-.cdx-md a:hover { text-decoration:underline; }
-.cdx-md strong { font-weight:600; }
-.cdx-inline-code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace; font-size:12.5px; padding:1px 5px; border-radius:5px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
-.cdx-code-block { margin:8px 0 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); background:var(--dsw-alias-bg-module-platform,#f5f6f7); overflow:hidden; }
-.cdx-code-lang { padding:5px 12px 0; font-size:11px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-.cdx-code-block pre { margin:0; padding:10px 14px 12px; overflow-x:auto; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace; font-size:var(--dsh-code-font-size,12px); line-height:1.65; color:var(--dsw-alias-label-primary,#0f1115); }
-.cdx-code-block pre code { font-family:inherit; background:none; border:none; padding:0; }
-
-/* tool cards */
-.cdx-tool-card { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:14px; padding:9px 12px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary,#0f1115); box-shadow:0 1px 2px rgba(0,0,0,.02); }
-.cdx-tool-head { display:flex; align-items:center; gap:8px; cursor:pointer; user-select:none; min-width:0; }
-.cdx-tool-chevron { flex:none; display:inline-flex; color:var(--dsw-alias-label-tertiary,#81858c); transition:transform .12s ease; }
-.cdx-tool-chevron.open { transform:rotate(90deg); }
-.cdx-tool-icon { flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:7px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); color:var(--dsw-alias-label-secondary,#61666b); }
-.cdx-tool-title { flex:none; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-turn-note { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-terminal-wrap { margin-top:8px; min-width:0; }
+.cdx-terminal { max-width:100%; }
+.cdx-tool-card { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:14px; padding:3px 10px; margin-top:8px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary,#0f1115); box-shadow:0 1px 2px rgba(0,0,0,.02); min-width:0; }
 .cdx-tool-sub { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary,#81858c); font-size:12px; }
-.cdx-tool-badge { flex:none; font-size:11px; line-height:16px; padding:0 7px; border-radius:999px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); color:var(--dsw-alias-label-secondary,#61666b); }
-.cdx-tool-badge.done { color:var(--dsw-alias-state-success-primary,#22a06b); }
-.cdx-tool-badge.fail { color:var(--dsw-alias-state-error-primary,#d64545); }
-.cdx-tool-body { margin-top:8px; display:flex; flex-direction:column; gap:6px; }
-.cdx-tool-meta { font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
-.cdx-pre { margin:0; padding:8px 10px; border-radius:9px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace; font-size:var(--dsh-code-font-size,12px); line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; max-height:360px; overflow-y:auto; color:var(--dsw-alias-label-primary,#0f1115); }
-.cdx-pre.cmd { background:transparent; border:none; padding:0; }
-.cdx-file-row { display:flex; align-items:center; gap:8px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:18px; }
-.cdx-file-kind { flex:none; font-size:11px; padding:0 6px; border-radius:5px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); color:var(--dsw-alias-label-secondary,#61666b); }
-.cdx-reasoning-text { font-size:13px; line-height:22px; color:var(--dsw-alias-label-secondary,#61666b); white-space:pre-wrap; overflow-wrap:anywhere; }
+.cdx-tool-badge.cdx-tool-badge { flex:none; }
+.cdx-tool-body { display:flex; flex-direction:column; gap:8px; padding:2px 0 9px; min-width:0; }
+.cdx-tool-note { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); padding:0 2px; }
+.cdx-file-change { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.cdx-file-row { display:flex; align-items:center; gap:8px; min-width:0; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:18px; }
+.cdx-file-path { flex:1; min-width:0; overflow-wrap:anywhere; }
+.cdx-reasoning-row { margin-top:6px; padding:0 2px; min-width:0; }
+.cdx-reasoning-preview { color:var(--dsw-alias-label-tertiary,#81858c); font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.cdx-reasoning-text { padding:4px 0 8px; color:var(--dsw-alias-label-secondary,#61666b); font-size:13px; line-height:22px; overflow-wrap:anywhere; min-width:0; }
+.cdx-plan-card { margin-top:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:14px; padding:10px 12px; display:flex; flex-direction:column; gap:6px; background:var(--dsw-alias-bg-layer-1,#fff); }
+.cdx-plan-title { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:500; }
+.cdx-plan-step { display:flex; align-items:flex-start; gap:8px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-plan-step-text { min-width:0; overflow-wrap:anywhere; }
 
-/* approvals */
-.cdx-approvals { display:flex; flex-direction:column; gap:8px; margin-bottom:10px; }
-.cdx-approval { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:16px; padding:12px 14px; box-shadow:0 4px 16px rgba(0,0,0,.04); }
+/* ---------------- approvals ---------------- */
+.cdx-approvals { display:flex; flex-direction:column; gap:8px; margin-bottom:10px; max-height:50vh; overflow-y:auto; scrollbar-width:thin; }
+.cdx-approval { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:16px; padding:12px 14px; box-shadow:0 4px 16px rgba(0,0,0,.04); min-width:0; }
 .cdx-approval-title { display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:600; line-height:20px; margin-bottom:6px; }
-.cdx-approval-text { font-size:13px; line-height:20px; color:var(--dsw-alias-label-secondary,#61666b); white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:8px; }
+.cdx-approval-icon { display:inline-flex; color:var(--dsw-alias-label-secondary,#61666b); flex:none; }
+.cdx-approval-text { font-size:13px; line-height:20px; color:var(--dsw-alias-label-secondary,#61666b); white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:4px; }
+.cdx-approval-command { margin:6px 0 8px; padding:8px 10px; border-radius:10px; background:var(--dsw-alias-bg-module-platform,#f5f6f7); border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow-y:auto; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-approval-meta { display:flex; flex-direction:column; gap:3px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); margin-bottom:4px; overflow-wrap:anywhere; }
+.cdx-approval-meta-line { overflow-wrap:anywhere; }
+.cdx-permission-lines { display:flex; flex-direction:column; gap:4px; margin:6px 0 4px; }
+.cdx-permission-line { display:flex; align-items:flex-start; gap:8px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-permission-line-body { min-width:0; overflow-wrap:anywhere; }
+.cdx-approval-files { margin-top:6px; display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto; scrollbar-width:thin; }
 .cdx-approval-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-.cdx-btn { appearance:none; height:32px; padding:0 14px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); font-size:13px; line-height:20px; cursor:pointer; }
-.cdx-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
-.cdx-btn.primary { background:var(--dsw-alias-label-primary,#0f1115); color:var(--dsw-alias-bg-base,#fff); border-color:transparent; }
-.cdx-btn.primary:hover { opacity:.88; }
-.cdx-btn.danger { color:var(--dsw-alias-state-error-primary,#d64545); }
-.cdx-btn:disabled { opacity:.45; cursor:default; }
+.cdx-approval-btn.cdx-approval-btn { min-height:34px; }
+.cdx-danger-btn.cdx-danger-btn { color:var(--dsw-alias-state-error-primary,#d64545); }
+.cdx-danger-primary.cdx-danger-primary { background:var(--dsw-alias-state-error-primary,#d64545); color:#fff; border-color:transparent; }
+.cdx-question-card .cdx-approval-title { margin-bottom:8px; }
+.cdx-question { border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06)); padding:10px 0 2px; display:flex; flex-direction:column; gap:6px; }
+.cdx-question:first-of-type { border-top:none; padding-top:0; }
+.cdx-question-head { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.cdx-question-text { font-size:13.5px; line-height:21px; color:var(--dsw-alias-label-primary,#0f1115); font-weight:500; overflow-wrap:anywhere; }
+.cdx-options { display:flex; flex-direction:column; gap:6px; margin-top:2px; }
+.cdx-option { display:flex; align-items:flex-start; gap:9px; width:100%; min-height:42px; padding:8px 10px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); text-align:left; cursor:pointer; font-size:13px; line-height:20px; }
+.cdx-option.selected { border-color:var(--dsw-alias-state-business-primary,#4176e6); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, var(--dsw-alias-bg-layer-1,#fff)); }
+.cdx-option:disabled { opacity:.55; cursor:default; }
+.cdx-option-radio { flex:none; width:16px; height:16px; margin-top:2px; border-radius:50%; border:1.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.3)); position:relative; }
+.cdx-option.selected .cdx-option-radio { border-color:var(--dsw-alias-state-business-primary,#4176e6); }
+.cdx-option.selected .cdx-option-radio::after { content:''; position:absolute; inset:3px; border-radius:50%; background:var(--dsw-alias-state-business-primary,#4176e6); }
+.cdx-option-body { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+.cdx-option-label { font-weight:500; overflow-wrap:anywhere; }
+.cdx-option-desc { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
+.cdx-question-other { display:flex; flex-direction:column; gap:6px; margin-top:2px; }
+.cdx-question-input { display:flex; width:100%; }
+.cdx-question-input input { font-size:13px; }
 
-/* composer */
+/* ---------------- composer ---------------- */
 .cdx-composer-wrap { flex:none; padding:0 16px 6px; background:var(--dsw-alias-bg-base,#fff); }
-.cdx-composer-column { max-width:1794px; margin:0 auto; width:100%; }
-.cdx-alert { display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:9px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12.5px; line-height:19px; overflow-wrap:anywhere; }
+.cdx-composer-column { max-width:1794px; margin:0 auto; width:100%; min-width:0; }
+.cdx-alert { display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:9px 10px 9px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12.5px; line-height:19px; overflow-wrap:anywhere; }
 .cdx-alert-text { flex:1; min-width:0; white-space:pre-wrap; }
-.cdx-alert-close { flex:none; border:none; background:transparent; color:inherit; cursor:pointer; padding:0 2px; font-size:15px; line-height:19px; }
-.cdx-composer { display:flex; flex-direction:column; min-height:98px; padding:8px 0 0; border-radius:28px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 0 0 0.5px rgba(0,0,0,.1),0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03); }
+.cdx-alert-close.cdx-alert-close { flex:none; width:24px; height:24px; min-width:24px; padding:0; color:inherit; }
+.cdx-composer { display:flex; flex-direction:column; min-height:98px; padding:8px 0 0; border-radius:28px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 0 0 0.5px rgba(0,0,0,.1),0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03); min-width:0; }
 .cdx-textarea { width:100%; min-height:36px; max-height:200px; margin:0; padding:4px 20px 0; border:none; outline:none; resize:none; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-y:auto; }
 .cdx-textarea::placeholder { color:var(--dsw-alias-label-tertiary,#81858c); }
-.cdx-composer-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 14px 10px 18px; }
-.cdx-composer-meta { display:flex; align-items:center; gap:8px; min-width:0; flex:1; }
-.cdx-select { height:28px; max-width:180px; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; cursor:pointer; outline:none; }
-.cdx-select:focus-visible { border-color:var(--dsw-alias-state-business-primary,#4176e6); }
-.cdx-cwd-input { height:28px; flex:1; min-width:120px; max-width:360px; padding:0 10px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; outline:none; }
-.cdx-cwd-input:focus-visible { border-color:var(--dsw-alias-state-business-primary,#4176e6); }
-.cdx-chip { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); }
-.cdx-send { flex:none; width:34px; height:34px; display:inline-flex; align-items:center; justify-content:center; padding:0; border:none; border-radius:50%; background:var(--dsw-alias-label-primary,#0f1115); color:var(--dsw-alias-bg-base,#fff); cursor:pointer; transition:opacity .12s ease; }
-.cdx-send:hover { opacity:.86; }
-.cdx-send:disabled { opacity:.28; cursor:default; }
-.cdx-send.stop { background:var(--dsw-alias-label-primary,#0f1115); }
-.cdx-composer-foot { display:flex; justify-content:center; padding-top:6px; font-size:11px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-composer-bar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; padding:6px 14px 10px 18px; min-width:0; }
+.cdx-composer-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; min-width:0; flex:1; }
+.cdx-picker { display:inline-flex; min-width:0; max-width:100%; }
+.cdx-picker-trigger { display:inline-flex; align-items:center; gap:4px; height:28px; max-width:100%; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; cursor:pointer; }
+.cdx-picker-trigger:disabled { opacity:.45; cursor:default; }
+.cdx-picker-trigger:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+.cdx-picker-icon { display:inline-flex; align-items:center; flex:none; color:currentColor; }
+.cdx-picker-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-picker-chevron { flex:none; opacity:.65; transition:transform .12s ease; }
+.cdx-picker-chevron.open { transform:rotate(180deg); }
+.cdx-plan-btn.cdx-plan-btn { height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; }
+.cdx-plan-btn.active.cdx-plan-btn { color:var(--dsw-alias-state-business-primary,#4176e6); border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); }
+.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:260px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-cwd-chip-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-cwd-field { display:flex; flex:1; min-width:140px; max-width:340px; }
+.cdx-cwd-field input { font-size:12px; }
+.cdx-composer-send { flex:none; display:flex; align-items:center; }
+.cdx-send.cdx-send { flex:none; width:36px; height:36px; min-width:36px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--dsw-alias-label-primary,#0f1115); color:var(--dsw-alias-bg-base,#fff); border:none; }
+.cdx-send.cdx-send:disabled { opacity:.28; cursor:default; }
+.cdx-send.cdx-send:active { opacity:.86; }
+.cdx-composer-foot { display:flex; justify-content:center; gap:6px; padding-top:6px; font-size:11px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); text-align:center; }
+.cdx-menu-list { max-width:calc(100vw - 16px); }
+.cdx-menu-icon { display:inline-flex; align-items:center; }
 
-@media (max-width: 900px) {
-  .cdx-side { width:200px; }
-  .cdx-scroll { padding:12px 16px 8px; }
+/* ---------------- responsive ---------------- */
+@media (hover: hover) {
+  .cdx-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+  .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
+  .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
+}
+
+@media (max-width: 1000px) {
+  .cdx-side { width:220px; }
+  .cdx-scroll { padding:12px 18px 10px; }
+  .cdx-composer-wrap { padding:0 10px 6px; }
+  .cdx-model-badge.cdx-model-badge { display:none; }
+}
+
+@media (max-width: 760px) {
+  .cdx-root[data-mobile-pane="list"] .cdx-main { display:none; }
+  .cdx-root[data-mobile-pane="chat"] .cdx-side { display:none; }
+  .cdx-side { width:100%; border-right:none; }
+  .cdx-side-head { padding:12px 12px 8px; }
+  .cdx-brand-row { padding:0 2px 8px; }
+  .cdx-brand { font-size:16px; }
+  .cdx-icon-btn.cdx-icon-btn { width:40px; height:40px; min-width:40px; border-radius:10px; }
+  .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
+  .cdx-search { margin-top:10px; height:40px; padding:0 10px; }
+  .cdx-search input { align-self:stretch; height:100%; font-size:16px; }
+  .cdx-thread { min-height:52px; padding:10px 12px; border-radius:12px; }
+  .cdx-thread-title { font-size:14px; line-height:21px; }
+  .cdx-side-foot { padding:10px 14px 12px; }
+  .cdx-header { padding:8px 10px 0; }
+  .cdx-title-row { min-height:40px; gap:8px; }
+  .cdx-title-cluster { gap:4px; }
+  .cdx-back-btn.cdx-back-btn { display:inline-flex; width:40px; height:40px; min-width:40px; padding:0; }
+  .cdx-title { font-size:15px; line-height:22px; }
+  .cdx-conn-label { display:none; }
+  .cdx-tabs { margin-top:6px; padding-left:6px; height:24px; }
+  .cdx-scroll { padding:12px 12px 8px; }
+  .cdx-column { padding-bottom:8px; }
+  .cdx-welcome { padding:14vh 12px 32px; }
+  .cdx-welcome-title { font-size:20px; }
+  .cdx-msg-user { margin-top:6px; }
+  .cdx-bubble { max-width:88%; }
+  .cdx-msg-assistant { margin-top:14px; line-height:23px; }
+  .cdx-tool-card { padding:2px 8px; }
+  .cdx-tool-sub { max-width:100%; }
+  .cdx-composer-wrap { padding:0 6px max(6px, env(safe-area-inset-bottom)); }
+  .cdx-composer { border-radius:24px; min-height:92px; padding-top:7px; }
+  .cdx-textarea { padding:2px 14px 0; max-height:160px; font-size:16px; line-height:24px; }
+  .cdx-composer-bar { padding:6px 10px 9px; gap:6px; align-items:flex-end; }
+  .cdx-composer-meta { gap:5px 6px; }
+  .cdx-picker-trigger { height:34px; padding:0 9px; font-size:13px; border-radius:10px; }
+  .cdx-picker-label { max-width:132px; }
+  .cdx-plan-btn.cdx-plan-btn { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
+  .cdx-cwd-field { flex:1 1 100%; max-width:none; order:10; min-width:0; height:40px; padding:0 10px; }
+  .cdx-cwd-field input { align-self:stretch; height:100%; font-size:16px; }
+  .cdx-question-input { height:40px; padding:0 10px; }
+  .cdx-question-input input { align-self:stretch; height:100%; font-size:16px; }
+  .cdx-cwd-chip { max-width:100%; order:10; }
+  .cdx-send.cdx-send { width:40px; height:40px; min-width:40px; }
+  .cdx-composer-foot { display:none; }
+  .cdx-approval { padding:11px 12px; }
+  .cdx-approvals { max-height:52vh; }
+  .cdx-approval-btn.cdx-approval-btn { min-height:40px; }
+  .cdx-option { min-height:46px; }
+  .cdx-question-input input { font-size:16px; }
+  .cdx-approvals .cdx-approval-btn { flex:1 1 auto; }
+}
+
+@media (pointer: coarse) {
+  .cdx-textarea, .cdx-search input, .cdx-cwd-field input, .cdx-question-input input { font-size:16px; }
 }
 `
 
@@ -348,165 +467,135 @@ function mergeItem(thread, turnId, rawItem, liveUpdater) {
   })
 }
 
-// ---------------------------------------------------------------- markdown
+// ---------------------------------------------------------------- permission modes & labels
 
-function renderInline(text, keyPrefix) {
-  if (typeof text !== 'string' || text === '') return null
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\))/g
-  const nodes = []
-  let lastIndex = 0
-  let match
-  let n = 0
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index))
-    const token = match[0]
-    if (token.startsWith('`')) {
-      nodes.push(h('code', { key: `${keyPrefix}-c${n}`, className: 'cdx-inline-code' }, token.slice(1, -1)))
-    } else if (token.startsWith('**')) {
-      nodes.push(h('strong', { key: `${keyPrefix}-b${n}` }, token.slice(2, -2)))
-    } else {
-      const linkMatch = /^\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token)
-      if (linkMatch) {
-        nodes.push(h('a', { key: `${keyPrefix}-a${n}`, href: linkMatch[2], target: '_blank', rel: 'noopener noreferrer' }, linkMatch[1]))
-      } else {
-        nodes.push(token)
-      }
-    }
-    lastIndex = pattern.lastIndex
-    n++
+const BUILTIN_PERMISSIONS = {
+  ':read-only': {
+    label: '只读',
+    description: '只能读取内容，不能修改文件或执行写入操作',
+    approvalPolicy: 'never',
+    icon: 'read',
+  },
+  ':workspace': {
+    label: '工作区内修改',
+    description: '允许修改工作目录内的文件；需要额外权限时先向你确认',
+    approvalPolicy: 'on-request',
+    icon: 'workspace',
+  },
+  ':danger-full-access': {
+    label: '完全访问',
+    description: '不限制文件访问与命令执行，Codex 完全自主运行',
+    approvalPolicy: 'never',
+    icon: 'full',
+  },
+}
+const DEFAULT_MODE_ID = ':workspace'
+const DEFAULT_APPROVAL_POLICY = 'on-request'
+const APPROVAL_POLICY_VALUES = new Set(['untrusted', 'on-request', 'never'])
+
+const EFFORT_LABELS = {
+  none: '关闭',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+  max: '最高',
+}
+
+function effortLabel(effort) {
+  return EFFORT_LABELS[effort] || String(effort || '')
+}
+
+function approvalPolicyForMode(id) {
+  const builtin = BUILTIN_PERMISSIONS[id]
+  return builtin ? builtin.approvalPolicy : DEFAULT_APPROVAL_POLICY
+}
+
+function permissionVisual(id, description) {
+  const builtin = BUILTIN_PERMISSIONS[id]
+  let menuIcon
+  let triggerIcon
+  if (builtin && builtin.icon === 'read') {
+    menuIcon = h(P.PermissionIconReadOnlyRegular)
+    triggerIcon = h(P.PermissionIconReadOnlyMedium)
+  } else if (builtin && builtin.icon === 'workspace') {
+    menuIcon = h(P.PermissionIconWorkspaceWriteRegular)
+    triggerIcon = h(P.PermissionIconWorkspaceWriteMedium)
+  } else if (builtin && builtin.icon === 'full') {
+    menuIcon = h(P.PermissionIconFullAccessRegular)
+    triggerIcon = h(P.PermissionIconFullAccessMedium)
+  } else {
+    menuIcon = h(P.IconShieldOutlineRegular, { size: 16 })
+    triggerIcon = h(P.IconShieldOutlineRegular, { size: 16 })
   }
-  if (lastIndex < text.length) nodes.push(text.slice(lastIndex))
-  return nodes
+  return {
+    label: builtin ? builtin.label : (description || id || '权限模式'),
+    description: builtin ? builtin.description : (description || null),
+    approvalPolicy: builtin ? builtin.approvalPolicy : DEFAULT_APPROVAL_POLICY,
+    menuIcon,
+    triggerIcon,
+  }
 }
 
-function Markdown({ text }) {
-  const blocks = useMemo(() => {
-    const source = typeof text === 'string' ? text.replace(/\r\n/g, '\n') : ''
-    const lines = source.split('\n')
-    const result = []
-    let i = 0
-    let key = 0
-    const isBlockStart = (line) => /^\s*```/.test(line) || /^#{1,6}\s+/.test(line) || /^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)
-    while (i < lines.length) {
-      const line = lines[i]
-      if (/^\s*```/.test(line)) {
-        const lang = line.replace(/^\s*```/, '').trim()
-        const codeLines = []
-        i++
-        while (i < lines.length && !/^\s*```/.test(lines[i])) { codeLines.push(lines[i]); i++ }
-        if (i < lines.length) i++
-        result.push({ type: 'code', lang, text: codeLines.join('\n'), key: key++ })
-        continue
-      }
-      if (/^\s*$/.test(line)) { i++; continue }
-      const heading = /^(#{1,6})\s+(.*)$/.exec(line)
-      if (heading) {
-        result.push({ type: 'heading', level: Math.min(4, heading[1].length), text: heading[2], key: key++ })
-        i++
-        continue
-      }
-      if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
-        const ordered = /^\s*\d+\.\s+/.test(line)
-        const items = []
-        while (i < lines.length) {
-          const m = ordered ? /^\s*\d+\.\s+(.*)$/.exec(lines[i]) : /^\s*[-*]\s+(.*)$/.exec(lines[i])
-          if (!m) break
-          items.push(m[1])
-          i++
-        }
-        result.push({ type: ordered ? 'ol' : 'ul', items, key: key++ })
-        continue
-      }
-      const paragraph = [line]
-      i++
-      while (i < lines.length && !/^\s*$/.test(lines[i]) && !isBlockStart(lines[i])) { paragraph.push(lines[i]); i++ }
-      result.push({ type: 'p', text: paragraph.join('\n'), key: key++ })
-    }
-    return result
-  }, [text])
+function permissionIdFromThreadResult(result) {
+  const rec = asRecord(result)
+  if (!rec) return ''
+  const active = asRecord(rec.activePermissionProfile)
+  if (active && typeof active.id === 'string' && active.id !== '') return active.id
+  const sandbox = typeof rec.sandbox === 'string' ? rec.sandbox : (asRecord(asRecord(rec.sandbox)) || {}).type
+  if (sandbox === 'readOnly') return ':read-only'
+  if (sandbox === 'workspaceWrite') return ':workspace'
+  if (sandbox === 'dangerFullAccess') return ':danger-full-access'
+  return ''
+}
 
-  if (typeof text !== 'string' || text === '') return null
-  return h('div', { className: 'cdx-md' }, blocks.map((block) => {
-    if (block.type === 'code') {
-      return h('div', { className: 'cdx-code-block', key: block.key },
-        block.lang ? h('div', { className: 'cdx-code-lang' }, block.lang) : null,
-        h('pre', null, h('code', null, block.text)))
-    }
-    if (block.type === 'heading') {
-      return h(`h${block.level}`, { key: block.key }, renderInline(block.text, `h${block.key}`))
-    }
-    if (block.type === 'ul' || block.type === 'ol') {
-      return h(block.type, { key: block.key }, block.items.map((item, index) => h('li', { key: index }, renderInline(item, `l${block.key}-${index}`))))
-    }
-    return h('p', { key: block.key }, renderInline(block.text, `p${block.key}`))
+// ---------------------------------------------------------------- official-menu picker
+
+function MenuPicker({ value, options, onChange, ariaLabel, icon, display, className, disabled, side, align, listClassName, triggerClassName }) {
+  const [open, setOpen] = useState(false)
+  const list = Array.isArray(options) ? options : []
+  const current = list.find((o) => o.id === value) || null
+  const items = list.map((o) => ({
+    id: o.id,
+    label: o.label,
+    icon: o.icon,
+    disabled: o.disabled === true,
   }))
+  const isDisabled = disabled === true || list.length === 0
+  const anchor = h('button', {
+    type: 'button',
+    className: `cdx-picker-trigger${open ? ' open' : ''}${triggerClassName ? ' ' + triggerClassName : ''}`,
+    'aria-label': ariaLabel || (current ? current.text : ''),
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+    disabled: isDisabled,
+    title: current && current.description ? current.description : (ariaLabel || undefined),
+    onClick: () => { if (!isDisabled) setOpen(!open) },
+  },
+    icon != null ? h('span', { className: 'cdx-picker-icon', 'aria-hidden': true }, icon) : null,
+    h('span', { className: 'cdx-picker-label' }, display != null ? display : (current ? current.text : '')),
+    h(P.IconChevronDownOutlineRegular, { size: 12, className: `cdx-picker-chevron${open ? ' open' : ''}` }))
+  return h(P.Menu, {
+    open: open && !isDisabled,
+    anchor,
+    items,
+    selectedId: value,
+    onSelect: (id) => {
+      setOpen(false)
+      if (id !== value) onChange(id)
+    },
+    onClose: () => setOpen(false),
+    side: side || 'top',
+    align: align || 'start',
+    portal: true,
+    maxVisibleRows: 10,
+    className: `cdx-picker${className ? ' ' + className : ''}`,
+    listClassName: `cdx-menu-list${listClassName ? ' ' + listClassName : ''}`,
+  })
 }
 
-// ---------------------------------------------------------------- icons
-
-function Svg({ size = 16, children, className, ...rest }) {
-  return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true, className, ...rest }, children)
-}
-
-function CodexMark({ size = 24 }) {
-  return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
-    h('rect', { x: 2.5, y: 3.5, width: 19, height: 17, rx: 5, stroke: 'currentColor', strokeWidth: 1.5 }),
-    h('path', { d: 'M7.6 9.2l2.9 2.8-2.9 2.8', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-    h('path', { d: 'M12.6 15h4', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }))
-}
-
-function IconPlus() {
-  return h(Svg, { size: 16 }, h('path', { d: 'M12 5v14M5 12h14', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }))
-}
-function IconRefresh() {
-  return h(Svg, { size: 15 }, h('path', { d: 'M20 11a8 8 0 10-2.34 5.66M20 5v6h-6', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
-function IconChevron({ open }) {
-  return h('span', { className: `cdx-tool-chevron${open ? ' open' : ''}` }, h(Svg, { size: 14 }, h('path', { d: 'M9 6l6 6-6 6', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' })))
-}
-function IconTerminal() {
-  return h(Svg, { size: 14 }, h('path', { d: 'M5 8l4 4-4 4M12 16h7', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
-function IconFile() {
-  return h(Svg, { size: 14 }, h('path', { d: 'M6 3h8l4 4v14H6V3zm8 0v4h4', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round' }))
-}
-function IconThinking() {
-  return h(Svg, { size: 14 }, h('circle', { cx: 12, cy: 12, r: 8, stroke: 'currentColor', strokeWidth: 1.6 }), h('path', { d: 'M12 8v4l2.6 1.6', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
-}
-function IconTool() {
-  return h(Svg, { size: 14 }, h('path', { d: 'M14.7 6.3a4 4 0 01-5 5L6 15l3 3 3.7-3.7a4 4 0 015-5l-2.1 2.1-1.2-1.2 2.1-2.1z', stroke: 'currentColor', strokeWidth: 1.5, strokeLinejoin: 'round' }))
-}
-function IconSend() {
-  return h(Svg, { size: 18 }, h('path', { d: 'M12 19V5M6 11l6-6 6 6', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
-function IconStop() {
-  return h(Svg, { size: 14 }, h('rect', { x: 5, y: 5, width: 14, height: 14, rx: 2.5, fill: 'currentColor' }))
-}
-
-// ---------------------------------------------------------------- collapsible tool card
-
-function ToolCard({ icon, title, sub, badge, badgeClass, defaultOpen = false, children }) {
-  const [open, setOpen] = useState(defaultOpen)
-  return h('div', { className: 'cdx-tool-card' },
-    h('div', { className: 'cdx-tool-head', role: 'button', tabIndex: 0, 'aria-expanded': open,
-      onClick: () => setOpen(!open),
-      onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen(!open) } } },
-      h(IconChevron, { open }),
-      h('span', { className: 'cdx-tool-icon' }, icon),
-      h('span', { className: 'cdx-tool-title' }, title),
-      sub ? h('span', { className: 'cdx-tool-sub' }, sub) : h('span', { className: 'cdx-tool-sub' }),
-      badge ? h('span', { className: `cdx-tool-badge${badgeClass ? ' ' + badgeClass : ''}` }, badge) : null),
-    open ? h('div', { className: 'cdx-tool-body' }, children) : null)
-}
-
-function badgeForStatus(status) {
-  if (status === 'completed') return ['完成', 'done']
-  if (status === 'failed' || status === 'declined' || status === 'systemError') return ['失败', 'fail']
-  if (status === 'inProgress') return ['进行中', '']
-  return [String(status || ''), '']
-}
-
-// ---------------------------------------------------------------- item rendering
+// ---------------------------------------------------------------- transcript items
 
 function joinTextParts(value) {
   if (typeof value === 'string') return value
@@ -517,139 +606,647 @@ function joinTextParts(value) {
   }).filter((t) => t !== '').join('\n')
 }
 
-function renderItem(item, key) {
+function badgeForStatus(status) {
+  if (status === 'completed') return ['完成', 'success']
+  if (status === 'failed' || status === 'declined' || status === 'systemError') return ['失败', 'danger']
+  if (status === 'inProgress') return ['进行中', 'neutral']
+  return [String(status || ''), 'neutral']
+}
+
+function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, children, className, running }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return h('div', { className: `cdx-tool-card${className ? ' ' + className : ''}` },
+    h(P.DisclosureRow, {
+      icon,
+      title,
+      open,
+      expandable: true,
+      expandOnRowClick: true,
+      running: Boolean(running),
+      onToggle: () => setOpen((value) => !value),
+      collapsedContent: sub ? h('span', { className: 'cdx-tool-sub' }, sub) : undefined,
+      headerAccessory: badge ? h(P.Tag, { tone: tone || 'neutral', className: 'cdx-tool-badge' }, badge) : undefined,
+    }, open ? h('div', { className: 'cdx-tool-body' }, children) : undefined))
+}
+
+function ReasoningItem({ item, running }) {
+  const [open, setOpen] = useState(false)
+  const summaryFinal = joinTextParts(item.summary)
+  const contentFinal = joinTextParts(item.content)
+  const summaryLive = Array.isArray(item.liveSummary) ? item.liveSummary.filter((v) => typeof v === 'string').join('\n') : ''
+  const summary = summaryFinal || summaryLive
+  const content = contentFinal || (typeof item.liveText === 'string' ? item.liveText : '')
+  const parts = []
+  if (summary.trim() !== '') parts.push(summary)
+  if (content.trim() !== '' && content !== summary) parts.push(content)
+  const text = parts.join('\n\n')
+  const preview = (text || '').replace(/\s+/g, ' ').trim().slice(0, 90)
+  return h('div', { className: 'cdx-reasoning-row' },
+    h(P.DisclosureRow, {
+      icon: h(P.IconThinkOutlineRegular, { size: 14 }),
+      title: '思考',
+      open,
+      expandable: true,
+      expandOnRowClick: true,
+      running: Boolean(running),
+      onToggle: () => setOpen((value) => !value),
+      collapsedContent: preview !== ''
+        ? h('span', { className: 'cdx-reasoning-preview' }, running ? h(P.TextShimmer, null, preview) : preview)
+        : undefined,
+    }, open
+      ? h('div', { className: 'cdx-reasoning-text' },
+        text !== '' ? h(P.MarkdownText, { text, variant: 'compact', labels: MARKDOWN_LABELS }) : null)
+      : undefined))
+}
+
+function CommandExecutionItem({ item }) {
+  const status = item.status
+  const running = status === 'inProgress'
+  const exitCode = typeof item.exitCode === 'number'
+    ? item.exitCode
+    : (status === 'failed' ? null : undefined)
+  const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : undefined
+  const command = typeof item.command === 'string' ? item.command : ''
+  return h('div', { className: 'cdx-terminal-wrap' },
+    h(P.TerminalBlock, {
+      command,
+      cwd: typeof item.cwd === 'string' && item.cwd !== '' ? item.cwd : undefined,
+      output,
+      exitCode,
+      running,
+      maxLines: 18,
+      labels: TERMINAL_LABELS,
+      className: 'cdx-terminal',
+    }),
+    status === 'declined' ? h('div', { className: 'cdx-tool-note' }, '已拒绝执行') : null,
+    status === 'failed' && exitCode === null ? h('div', { className: 'cdx-tool-note' }, '执行失败（未返回退出码）') : null)
+}
+
+function FileChangeItem({ item }) {
+  const [label, tone] = badgeForStatus(item.status)
+  const changes = Array.isArray(item.changes) ? item.changes : []
+  const paths = changes.map((c) => c && c.path).filter(Boolean)
+  return h(DisclosureCard, {
+    icon: h(P.IconFilesDiffOutlineRegular, { size: 16 }),
+    title: '文件更改',
+    sub: paths.join('  ·  '),
+    badge: label || null,
+    tone,
+    defaultOpen: false,
+  },
+    changes.map((change, index) => {
+      const rec = asRecord(change) || {}
+      const kind = asRecord(rec.kind)
+      const kindLabel = kind ? (kind.type || Object.keys(kind)[0] || '') : ''
+      const kindText = kindLabel === 'add' ? '新增' : kindLabel === 'delete' ? '删除' : kindLabel === 'update' ? '修改' : kindLabel
+      return h('div', { className: 'cdx-file-change', key: index },
+        h('div', { className: 'cdx-file-row' },
+          h('span', { className: 'cdx-file-path' }, typeof rec.path === 'string' ? rec.path : ''),
+          kindText ? h(P.Tag, { tone: 'neutral' }, kindText) : null),
+        typeof rec.diff === 'string' && rec.diff !== ''
+          ? h(P.CodeBlock, {
+            code: rec.diff,
+            lang: 'diff',
+            diff: true,
+            copyLabel: '复制',
+            copiedLabel: '已复制',
+            toolbarLabels: CODE_TOOLBAR_LABELS,
+          })
+          : null)
+    }),
+    typeof item._output === 'string' && item._output !== ''
+      ? h('pre', { className: 'cdx-approval-command' }, item._output)
+      : null)
+}
+
+function JsonPreview({ label, payload }) {
+  if (payload === undefined) return null
+  const objectPayload = payload !== null && typeof payload === 'object'
+  if (objectPayload || Array.isArray(payload)) {
+    return h(P.JsonBlock, {
+      label,
+      payload,
+      defaultOpen: false,
+      truncatedLabel: DIFF_TRUNCATED,
+    })
+  }
+  return h(P.CodeBlock, {
+    code: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2),
+    showHeader: false,
+    copyLabel: '复制',
+    copiedLabel: '已复制',
+    toolbarLabels: CODE_TOOLBAR_LABELS,
+  })
+}
+
+function ToolCallItem({ item }) {
+  const [label, tone] = badgeForStatus(item.status)
+  const isMcp = item.type === 'mcpToolCall'
+  const name = isMcp
+    ? [item.server, item.tool].filter(Boolean).join(' / ')
+    : (item.tool || item.namespace || '工具调用')
+  return h(DisclosureCard, {
+    icon: h(P.IconTerminalOutlineRegular, { size: 16 }),
+    title: isMcp ? 'MCP 工具' : (item.type === 'dynamicToolCall' ? '动态工具' : '工具调用'),
+    sub: name,
+    badge: typeof item.status === 'string' ? label : null,
+    tone,
+    defaultOpen: false,
+  },
+    item.arguments !== undefined ? h(JsonPreview, { label: '参数', payload: item.arguments }) : null,
+    item.error !== undefined ? h(JsonPreview, { label: '错误', payload: item.error }) : null,
+    item.result !== undefined ? h(JsonPreview, { label: '结果', payload: item.result }) : null,
+    item.arguments === undefined && item.error === undefined && item.result === undefined
+      ? h('div', { className: 'cdx-tool-note' }, '没有返回内容')
+      : null)
+}
+
+function webSearchSources(item) {
+  const results = Array.isArray(item.results) ? item.results : []
+  const out = []
+  for (const raw of results) {
+    if (typeof raw === 'string' && raw !== '') { out.push({ url: raw }); continue }
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.url !== 'string' || rec.url === '') continue
+    out.push({
+      url: rec.url,
+      title: typeof rec.title === 'string' ? rec.title : undefined,
+      snippet: typeof rec.snippet === 'string' ? rec.snippet : (typeof rec.description === 'string' ? rec.description : undefined),
+    })
+  }
+  return out
+}
+
+function WebSearchItem({ item }) {
+  const action = asRecord(item.action) || {}
+  const query = typeof item.query === 'string' ? item.query : (typeof action.query === 'string' ? action.query : '')
+  const sources = webSearchSources(item)
+  if (sources.length > 0) {
+    return h(P.WebBlock, {
+      kind: 'search',
+      sources,
+      truncated: Boolean(item.truncated),
+      labels: WEB_BLOCK_LABELS,
+    })
+  }
+  return h(DisclosureCard, {
+    icon: h(P.IconGlobeOutlineRegular, { size: 16 }),
+    title: '网页搜索',
+    sub: query,
+    defaultOpen: false,
+  },
+    item.results !== undefined
+      ? h(JsonPreview, { label: '搜索结果', payload: item.results })
+      : h('div', { className: 'cdx-tool-note' }, '没有搜索结果'))
+}
+
+function PlanItem({ item }) {
+  return h(DisclosureCard, {
+    icon: h(P.IconPlanOutlineRegular, { size: 16 }),
+    title: '计划',
+    badge: null,
+    defaultOpen: true,
+  },
+    typeof item.text === 'string' && item.text !== ''
+      ? h(P.MarkdownText, { text: item.text, variant: 'compact', labels: MARKDOWN_LABELS })
+      : null)
+}
+
+function renderItem(item, key, ctx) {
   if (!item || typeof item !== 'object') return null
+  const streaming = Boolean(ctx && ctx.streaming)
   switch (item.type) {
     case 'userMessage': {
       const text = joinTextParts(item.content)
-      return h('div', { className: 'cdx-msg-user', key }, h('div', { className: 'cdx-bubble' }, text))
+      return h('div', { className: 'cdx-msg-user', key },
+        h(P.UserMessageBubble, { className: 'cdx-bubble' }, text))
     }
     case 'agentMessage':
-      return h('div', { className: 'cdx-msg-assistant', key }, h(Markdown, { text: typeof item.text === 'string' ? item.text : '' }))
-    case 'reasoning': {
-      const summaryFinal = joinTextParts(item.summary)
-      const contentFinal = joinTextParts(item.content)
-      const summaryLive = Array.isArray(item.liveSummary) ? item.liveSummary.join('\n') : ''
-      const summary = summaryFinal || summaryLive
-      const content = contentFinal || (typeof item.liveText === 'string' ? item.liveText : '')
-      const preview = (summary || content || '').replace(/\s+/g, ' ').slice(0, 90)
-      return h(ToolCard, { key, icon: h(IconThinking), title: '思考', sub: preview, defaultOpen: false },
-        summary ? h('div', { className: 'cdx-reasoning-text' }, summary) : null,
-        content && content !== summary ? h('div', { className: 'cdx-reasoning-text' }, content) : null)
-    }
-    case 'commandExecution': {
-      const [label, cls] = badgeForStatus(item.status)
-      const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : ''
-      const command = typeof item.command === 'string' ? item.command : ''
-      return h(ToolCard, { key, icon: h(IconTerminal), title: '命令', sub: command || '执行中…', badge: label, badgeClass: cls, defaultOpen: item.status === 'inProgress' || item.status === 'failed' },
-        h('pre', { className: 'cdx-pre cmd' }, `$ ${command}`),
-        output ? h('pre', { className: 'cdx-pre' }, output) : null,
-        h('div', { className: 'cdx-tool-meta' }, [item.cwd ? `目录 ${item.cwd}` : '', item.exitCode !== undefined && item.exitCode !== null ? `退出码 ${item.exitCode}` : ''].filter(Boolean).join(' · ')))
-    }
-    case 'fileChange': {
-      const [label, cls] = badgeForStatus(item.status)
-      const changes = Array.isArray(item.changes) ? item.changes : []
-      const paths = changes.map((c) => c && c.path).filter(Boolean)
-      return h(ToolCard, { key, icon: h(IconFile), title: '文件更改', sub: paths.join('  ·  '), badge: label, badgeClass: cls, defaultOpen: false },
-        changes.map((change, index) => {
-          const kind = asRecord(change && change.kind)
-          const kindLabel = kind ? (kind.type || Object.keys(kind)[0] || '') : ''
-          return h('div', { key: index },
-            h('div', { className: 'cdx-file-row' }, h('span', { className: 'cdx-file-kind' }, kindLabel || 'edit'), h('span', null, change.path)),
-            change && typeof change.diff === 'string' && change.diff !== '' ? h('pre', { className: 'cdx-pre' }, change.diff) : null)
-        }),
-        typeof item._output === 'string' && item._output !== '' ? h('pre', { className: 'cdx-pre' }, item._output) : null)
-    }
+      return h('div', { className: 'cdx-msg-assistant', key },
+        h(P.MarkdownText, { text: typeof item.text === 'string' ? item.text : '', streaming, labels: MARKDOWN_LABELS }))
+    case 'reasoning':
+      return h(ReasoningItem, { key, item, running: streaming })
+    case 'commandExecution':
+      return h(CommandExecutionItem, { key, item })
+    case 'fileChange':
+      return h(FileChangeItem, { key, item })
     case 'mcpToolCall':
-    case 'dynamicToolCall': {
-      const [label, cls] = badgeForStatus(item.status)
-      const name = item.type === 'mcpToolCall' ? `${item.server || ''}${item.tool ? ' / ' + item.tool : ''}` : (item.tool || item.namespace || '工具调用')
-      const detail = item.error ? JSON.stringify(item.error, null, 2) : (item.result !== undefined ? JSON.stringify(item.result, null, 2) : '')
-      return h(ToolCard, { key, icon: h(IconTool), title: '工具调用', sub: name, badge: label, badgeClass: cls, defaultOpen: false },
-        detail ? h('pre', { className: 'cdx-pre' }, detail) : null)
-    }
-    case 'webSearch': {
-      const action = asRecord(item.action)
-      return h(ToolCard, { key, icon: h(IconTool), title: '网页搜索', sub: item.query || (action && action.query) || '', defaultOpen: false },
-        item.results !== undefined ? h('pre', { className: 'cdx-pre' }, JSON.stringify(item.results, null, 2).slice(0, 4000)) : null)
-    }
-    case 'plan': {
-      return h(ToolCard, { key, icon: h(IconTool), title: '计划', defaultOpen: true }, h(Markdown, { text: typeof item.text === 'string' ? item.text : '' }))
-    }
+    case 'dynamicToolCall':
+      return h(ToolCallItem, { key, item })
+    case 'webSearch':
+      return h(WebSearchItem, { key, item })
+    case 'plan':
+      return h(PlanItem, { key, item })
     case 'contextCompaction':
       return h('div', { className: 'cdx-turn-note', key }, '上下文已压缩')
+    case 'enteredReviewMode':
+      return h('div', { className: 'cdx-turn-note', key }, '进入代码审查')
+    case 'exitedReviewMode':
+      return h('div', { className: 'cdx-turn-note', key }, '退出代码审查')
     case 'collabAgentToolCall':
     case 'subAgentActivity':
-      return h(ToolCard, { key, icon: h(IconTool), title: '子任务', sub: item.tool || item.kind || item.agentPath || '', defaultOpen: false },
-        h('pre', { className: 'cdx-pre' }, JSON.stringify(item, null, 2).slice(0, 3000)))
-    case 'enteredReviewMode':
-    case 'exitedReviewMode':
-      return h('div', { className: 'cdx-turn-note', key }, item.type === 'enteredReviewMode' ? '进入代码审查' : '退出代码审查')
+      return h(DisclosureCard, {
+        key,
+        icon: h(P.IconAgentPresetOutlineRegular, { size: 16 }),
+        title: item.type === 'collabAgentToolCall' ? '子任务' : '子智能体活动',
+        sub: item.tool || item.kind || item.agentPath || '',
+        defaultOpen: false,
+      }, h(JsonPreview, { label: '详情', payload: item }))
     default:
-      return h(ToolCard, { key, icon: h(IconTool), title: item.type || '未知条目', defaultOpen: false },
-        h('pre', { className: 'cdx-pre' }, JSON.stringify(item, null, 2).slice(0, 4000)))
+      return h(DisclosureCard, {
+        key,
+        icon: h(P.IconTerminalOutlineRegular, { size: 16 }),
+        title: item.type || '未知条目',
+        defaultOpen: false,
+      }, h(JsonPreview, { label: '详情', payload: item }))
   }
 }
 
-// ---------------------------------------------------------------- approvals
+// ---------------------------------------------------------------- server request rendering
 
 function approvalTitle(method) {
   switch (method) {
     case 'item/commandExecution/requestApproval': return 'Codex 请求执行命令'
     case 'item/fileChange/requestApproval': return 'Codex 请求修改文件'
-    case 'item/permissions/requestApproval': return 'Codex 请求权限'
-    case 'item/tool/requestUserInput': return 'Codex 想问你一个问题'
+    case 'item/permissions/requestApproval': return 'Codex 请求额外权限'
+    case 'item/tool/requestUserInput': return 'Codex 想问你几个问题'
+    case 'mcpServer/elicitation/request': return 'MCP 服务请求输入'
     default: return 'Codex 服务端请求'
   }
 }
 
-function ApprovalCard({ request, busy, onAnswer, onReject }) {
-  const params = asRecord(request.params) || {}
-  const method = request.method
-  const isDecision = method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval'
-  const detail = []
-  if (method === 'item/commandExecution/requestApproval') {
-    if (params.command) detail.push(`命令：${params.command}`)
-    if (params.cwd) detail.push(`目录：${params.cwd}`)
-    if (params.reason) detail.push(`原因：${params.reason}`)
-  } else if (method === 'item/fileChange/requestApproval') {
-    if (params.grantRoot) detail.push(`请求写入目录：${params.grantRoot}`)
-    if (params.reason) detail.push(`原因：${params.reason}`)
-  } else if (method === 'item/tool/requestUserInput') {
-    const questions = Array.isArray(params.questions) ? params.questions : []
-    for (const q of questions) {
-      const qr = asRecord(q) || {}
-      if (qr.question) detail.push(String(qr.question))
-    }
-  } else if (method === 'item/permissions/requestApproval') {
-    if (params.reason) detail.push(`原因：${params.reason}`)
-    detail.push(JSON.stringify(params.permissions || {}, null, 2))
-  } else {
-    detail.push(JSON.stringify(params, null, 2).slice(0, 1500))
-  }
-  const rejectAll = async () => { await onReject(request, 'dsh-codex 暂不支持在网页上回答这类请求，请到 Codex CLI 中处理。') }
-  return h('div', { className: 'cdx-approval' },
-    h('div', { className: 'cdx-approval-title' }, approvalTitle(method)),
-    h('div', { className: 'cdx-approval-text' }, detail.join('\n')),
-    h('div', { className: 'cdx-approval-actions' },
-      isDecision ? [
-        h('button', { key: 'accept', className: 'cdx-btn primary', disabled: busy, onClick: () => onAnswer(request, { decision: 'accept' }) }, '允许'),
-        h('button', { key: 'session', className: 'cdx-btn', disabled: busy, onClick: () => onAnswer(request, { decision: 'acceptForSession' }) }, '本会话内允许'),
-        h('button', { key: 'decline', className: 'cdx-btn danger', disabled: busy, onClick: () => onAnswer(request, { decision: 'decline' }) }, '拒绝'),
-        h('button', { key: 'cancel', className: 'cdx-btn', disabled: busy, onClick: () => onAnswer(request, { decision: 'cancel' }) }, '中止回合'),
-      ] : [
-        h('button', { key: 'reject', className: 'cdx-btn', disabled: busy, onClick: rejectAll }, '拒绝并说明需在 CLI 处理'),
-      ]))
+function approvalIcon(method) {
+  if (method === 'item/commandExecution/requestApproval') return h(P.IconTerminalOutlineRegular, { size: 16 })
+  if (method === 'item/fileChange/requestApproval') return h(P.IconFilesDiffOutlineRegular, { size: 16 })
+  if (method === 'item/permissions/requestApproval') return h(P.IconShieldOutlineRegular, { size: 16 })
+  if (method === 'item/tool/requestUserInput') return h(P.IconThinkOutlineRegular, { size: 16 })
+  return h(P.IconWarningOutlineRegular, { size: 16 })
 }
 
-// ---------------------------------------------------------------- page
+const COMMAND_DECISION_LABELS = {
+  accept: '允许',
+  acceptForSession: '本会话内允许',
+  decline: '拒绝',
+  cancel: '中止回合',
+}
 
-function StatusLine({ status }) {
-  if (!status) return h('span', { className: 'cdx-dot' })
-  if (!status.url) return h('span', { className: 'cdx-dot bad' })
-  if (status.connected) return h('span', { className: 'cdx-dot ok' })
-  if (status.state === 'connecting') return h('span', { className: 'cdx-dot wait' })
-  return h('span', { className: 'cdx-dot bad' })
+function describeDecision(decision) {
+  if (typeof decision === 'string') {
+    return {
+      key: decision,
+      label: COMMAND_DECISION_LABELS[decision] || decision,
+      value: decision,
+      primary: decision === 'accept',
+      danger: decision === 'decline' || decision === 'cancel',
+    }
+  }
+  const rec = asRecord(decision)
+  if (rec && rec.acceptWithExecpolicyAmendment) {
+    const amend = asRecord(rec.acceptWithExecpolicyAmendment) || {}
+    const rule = Array.isArray(amend.execpolicy_amendment) ? amend.execpolicy_amendment.join(' ') : ''
+    return {
+      key: 'execpolicy',
+      label: '始终允许此类命令',
+      description: rule,
+      value: decision,
+      primary: false,
+      danger: false,
+    }
+  }
+  if (rec && rec.applyNetworkPolicyAmendment) {
+    const wrap = asRecord(rec.applyNetworkPolicyAmendment) || {}
+    const amend = asRecord(wrap.network_policy_amendment) || {}
+    const allow = amend.action === 'allow'
+    return {
+      key: 'network-policy',
+      label: allow ? `始终允许 ${amend.host || '此主机'}` : `始终拒绝 ${amend.host || '此主机'}`,
+      description: amend.host ? `${amend.action || ''} ${amend.host}` : '',
+      value: decision,
+      primary: false,
+      danger: !allow,
+    }
+  }
+  return {
+    key: JSON.stringify(decision),
+    label: '提交决定',
+    value: decision,
+    primary: false,
+    danger: false,
+  }
+}
+
+function commandDecisions(params) {
+  const raw = Array.isArray(params.availableDecisions) ? params.availableDecisions : null
+  const list = raw && raw.length > 0 ? raw : ['accept', 'acceptForSession', 'decline', 'cancel']
+  return list.map(describeDecision).filter((d) => d && d.value !== undefined)
+}
+
+function describeFsPath(value) {
+  const rec = asRecord(value)
+  if (!rec) return typeof value === 'string' ? value : JSON.stringify(value)
+  if (rec.type === 'path') return typeof rec.path === 'string' ? rec.path : JSON.stringify(rec)
+  if (rec.type === 'glob_pattern') return typeof rec.pattern === 'string' ? rec.pattern : JSON.stringify(rec)
+  if (rec.type === 'special') {
+    const special = asRecord(rec.value) || {}
+    const kind = special.kind
+    if (kind === 'root') return '根目录'
+    if (kind === 'minimal') return '最小权限路径'
+    if (kind === 'project_roots') return `项目根目录${special.subpath ? ' / ' + special.subpath : ''}`
+    if (kind === 'tmpdir') return '临时目录'
+    if (kind === 'slash_tmp') return '/tmp'
+    if (kind === 'unknown') return typeof special.path === 'string' ? special.path : '未知路径'
+    return JSON.stringify(special)
+  }
+  return JSON.stringify(rec)
+}
+
+function describePermissionProfile(profile) {
+  const rec = asRecord(profile) || {}
+  const lines = []
+  const fs = asRecord(rec.fileSystem)
+  if (fs) {
+    const entries = Array.isArray(fs.entries) ? fs.entries : []
+    for (const rawEntry of entries) {
+      const entry = asRecord(rawEntry)
+      if (!entry) continue
+      const access = entry.access === 'write' ? '写入' : entry.access === 'read' ? '读取' : entry.access === 'deny' ? '拒绝访问' : String(entry.access || '访问')
+      lines.push({ access, target: describeFsPath(entry.path) })
+    }
+    if (Array.isArray(fs.read)) {
+      for (const target of fs.read) {
+        if (typeof target === 'string') lines.push({ access: '读取', target })
+      }
+    }
+    if (Array.isArray(fs.write)) {
+      for (const target of fs.write) {
+        if (typeof target === 'string') lines.push({ access: '写入', target })
+      }
+    }
+  }
+  const network = asRecord(rec.network)
+  if (network && network.enabled !== undefined && network.enabled !== null) {
+    lines.push({ access: '网络', target: network.enabled ? '允许访问网络' : '禁止访问网络' })
+  }
+  return lines
+}
+
+function PermissionLines({ profile }) {
+  const lines = describePermissionProfile(profile)
+  if (lines.length === 0) {
+    return h('div', { className: 'cdx-approval-meta' }, '请求的权限配置为空')
+  }
+  return h('div', { className: 'cdx-permission-lines' },
+    lines.map((line, index) => h('div', { className: 'cdx-permission-line', key: index },
+      h(P.Tag, { tone: line.access === '拒绝访问' || line.access === '禁止访问网络' ? 'danger' : 'neutral' }, line.access),
+      h('span', { className: 'cdx-permission-line-body' }, line.target))))
+}
+
+function findThreadItem(thread, itemId) {
+  if (!thread || !itemId) return null
+  const turns = Array.isArray(thread.turns) ? thread.turns : []
+  for (const turn of turns) {
+    const items = Array.isArray(turn.items) ? turn.items : []
+    for (const item of items) {
+      if (item && item.id === itemId) return item
+    }
+  }
+  return null
+}
+
+function FileChangePreview({ item }) {
+  if (!item || item.type !== 'fileChange' || !Array.isArray(item.changes) || item.changes.length === 0) return null
+  return h('div', { className: 'cdx-approval-files' },
+    item.changes.map((change, index) => {
+      const rec = asRecord(change) || {}
+      const kind = asRecord(rec.kind)
+      const kindLabel = kind ? (kind.type || Object.keys(kind)[0] || '') : ''
+      const kindText = kindLabel === 'add' ? '新增' : kindLabel === 'delete' ? '删除' : kindLabel === 'update' ? '修改' : kindLabel
+      return h('div', { className: 'cdx-file-change', key: index },
+        h('div', { className: 'cdx-file-row' },
+          h('span', { className: 'cdx-file-path' }, typeof rec.path === 'string' ? rec.path : ''),
+          kindText ? h(P.Tag, { tone: 'neutral' }, kindText) : null),
+        typeof rec.diff === 'string' && rec.diff !== ''
+          ? h(P.CodeBlock, {
+            code: rec.diff,
+            lang: 'diff',
+            diff: true,
+            showHeader: false,
+            copyLabel: '复制',
+            copiedLabel: '已复制',
+            toolbarLabels: CODE_TOOLBAR_LABELS,
+          })
+          : null)
+    }))
+}
+
+function CommandApprovalCard({ request, params, busy, onRespond, onError }) {
+  const decisions = commandDecisions(params)
+  const additional = asRecord(params.additionalPermissions)
+  const networkApproval = asRecord(params.networkApprovalContext)
+  const meta = []
+  if (params.cwd) meta.push(`目录：${params.cwd}`)
+  if (params.reason) meta.push(`原因：${params.reason}`)
+  if (params.kind && params.kind !== 'command') meta.push(`类型：${params.kind === 'writeStdin' ? '向运行中的终端写入' : params.kind === 'humanCommand' ? '人工确认' : params.kind}`)
+  if (networkApproval) meta.push(`网络：${networkApproval.protocol || ''} ${networkApproval.host || ''}`.trim())
+  return h('div', { className: 'cdx-approval' },
+    h('div', { className: 'cdx-approval-title' }, h('span', { className: 'cdx-approval-icon' }, approvalIcon(request.method)), approvalTitle(request.method)),
+    typeof params.command === 'string' && params.command !== ''
+      ? h('pre', { className: 'cdx-approval-command' }, params.command)
+      : null,
+    meta.length > 0 ? h('div', { className: 'cdx-approval-meta' }, meta.map((line, i) => h('div', { className: 'cdx-approval-meta-line', key: i }, line))) : null,
+    additional ? h('div', { className: 'cdx-approval-meta' },
+      h('div', { className: 'cdx-approval-meta-line' }, '同时申请额外权限：'),
+      h(PermissionLines, { profile: additional })) : null,
+    h('div', { className: 'cdx-approval-actions' },
+      decisions.map((decision) => h(P.Button, {
+        key: decision.key,
+        variant: decision.primary ? 'primary' : (decision.danger ? 'ghost' : 'outline'),
+        size: 'md',
+        className: `cdx-approval-btn${decision.danger ? ' cdx-danger-btn' : ''}`,
+        disabled: busy,
+        title: decision.description || undefined,
+        onClick: () => { onRespond(request, { decision: decision.value }) },
+      }, decision.label))))
+}
+
+function FileApprovalCard({ request, params, busy, onRespond, thread }) {
+  const meta = []
+  if (params.grantRoot) meta.push(`请求写入目录：${params.grantRoot}`)
+  if (params.reason) meta.push(`原因：${params.reason}`)
+  const item = findThreadItem(thread, typeof params.itemId === 'string' ? params.itemId : '')
+  const decisions = ['accept', 'acceptForSession', 'decline', 'cancel']
+  return h('div', { className: 'cdx-approval' },
+    h('div', { className: 'cdx-approval-title' }, h('span', { className: 'cdx-approval-icon' }, approvalIcon(request.method)), approvalTitle(request.method)),
+    meta.length > 0 ? h('div', { className: 'cdx-approval-meta' }, meta.map((line, i) => h('div', { className: 'cdx-approval-meta-line', key: i }, line))) : null,
+    h(FileChangePreview, { item }),
+    h('div', { className: 'cdx-approval-actions' },
+      decisions.map((decision) => {
+        const desc = describeDecision(decision)
+        return h(P.Button, {
+          key: decision,
+          variant: desc.primary ? 'primary' : (desc.danger ? 'ghost' : 'outline'),
+          size: 'md',
+          className: `cdx-approval-btn${desc.danger ? ' cdx-danger-btn' : ''}`,
+          disabled: busy,
+          onClick: () => { onRespond(request, { decision }) },
+        }, desc.label)
+      })))
+}
+
+function PermissionsApprovalCard({ request, params, busy, onRespond, onError }) {
+  const profile = asRecord(params.permissions) || {}
+  const meta = []
+  if (params.cwd) meta.push(`目录：${params.cwd}`)
+  if (params.reason) meta.push(`原因：${params.reason}`)
+  const grant = params.permissions && typeof params.permissions === 'object' ? params.permissions : {}
+  return h('div', { className: 'cdx-approval' },
+    h('div', { className: 'cdx-approval-title' }, h('span', { className: 'cdx-approval-icon' }, approvalIcon(request.method)), approvalTitle(request.method)),
+    meta.length > 0 ? h('div', { className: 'cdx-approval-meta' }, meta.map((line, i) => h('div', { className: 'cdx-approval-meta-line', key: i }, line))) : null,
+    h(PermissionLines, { profile }),
+    h('div', { className: 'cdx-approval-actions' },
+      h(P.Button, {
+        variant: 'primary', size: 'md', className: 'cdx-approval-btn', disabled: busy,
+        onClick: () => { onRespond(request, { permissions: grant, scope: 'turn' }) },
+      }, '允许'),
+      h(P.Button, {
+        variant: 'outline', size: 'md', className: 'cdx-approval-btn', disabled: busy,
+        onClick: () => { onRespond(request, { permissions: grant, scope: 'session' }) },
+      }, '本会话内允许'),
+      h(P.Button, {
+        variant: 'ghost', size: 'md', className: 'cdx-approval-btn cdx-danger-btn', disabled: busy,
+        onClick: () => { onError(request, -32000, '用户拒绝了权限请求') },
+      }, '拒绝')))
+}
+
+function UserInputRequestCard({ request, params, busy, onRespond, onError }) {
+  const questions = useMemo(() => (Array.isArray(params.questions) ? params.questions : [])
+    .map((raw) => asRecord(raw))
+    .filter((q) => q && typeof q.id === 'string')
+    .map((q) => ({
+      id: q.id,
+      header: typeof q.header === 'string' ? q.header : '',
+      question: typeof q.question === 'string' ? q.question : '',
+      options: Array.isArray(q.options) ? q.options.map((o) => asRecord(o)).filter(Boolean).map((o) => ({ label: String(o.label || ''), description: typeof o.description === 'string' ? o.description : '' })) : [],
+      isOther: q.isOther === true,
+      isSecret: q.isSecret === true,
+    })), [params.questions])
+  const [selections, setSelections] = useState({})
+  const update = (qid, patch) => {
+    setSelections((prev) => ({ ...prev, [qid]: { ...(prev[qid] || {}), ...patch } }))
+  }
+  const answerValue = (q) => {
+    const state = selections[q.id] || {}
+    if (q.options.length === 0) return typeof state.text === 'string' ? state.text.trim() : ''
+    if (state.choice === 'other') return typeof state.text === 'string' ? state.text.trim() : ''
+    if (typeof state.choice === 'number' && q.options[state.choice]) return String(q.options[state.choice].label || '')
+    return ''
+  }
+  const allAnswered = questions.every((q) => answerValue(q) !== '')
+  const submit = () => {
+    if (busy || !allAnswered) return
+    const answers = {}
+    for (const q of questions) answers[q.id] = { answers: [answerValue(q)] }
+    onRespond(request, { answers })
+  }
+  return h('div', { className: 'cdx-approval cdx-question-card' },
+    h('div', { className: 'cdx-approval-title' }, h('span', { className: 'cdx-approval-icon' }, approvalIcon(request.method)), approvalTitle(request.method)),
+    questions.length === 0 ? h('div', { className: 'cdx-approval-text' }, 'Codex 没有给出具体问题。') : null,
+    questions.map((q) => {
+      const state = selections[q.id] || {}
+      return h('div', { className: 'cdx-question', key: q.id },
+        h('div', { className: 'cdx-question-head' },
+          q.header ? h(P.Tag, { tone: 'neutral', className: 'cdx-question-tag' }, q.header) : null,
+          h('div', { className: 'cdx-question-text' }, q.question)),
+        q.options.length > 0 ? h('div', { className: 'cdx-options', role: 'radiogroup', 'aria-label': q.header || q.question || '选项' },
+          q.options.map((opt, index) => {
+            const active = state.choice === index
+            return h('button', {
+              type: 'button',
+              role: 'radio',
+              'aria-checked': active,
+              className: `cdx-option${active ? ' selected' : ''}`,
+              disabled: busy,
+              key: index,
+              onClick: () => update(q.id, { choice: index }),
+            },
+              h('span', { className: 'cdx-option-radio', 'aria-hidden': true }),
+              h('span', { className: 'cdx-option-body' },
+                h('span', { className: 'cdx-option-label' }, opt.label),
+                opt.description ? h('span', { className: 'cdx-option-desc' }, opt.description) : null))
+          })) : null,
+        (q.isOther || q.options.length === 0) ? h('div', { className: 'cdx-question-other' },
+          q.options.length > 0 ? h('button', {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': state.choice === 'other',
+            className: `cdx-option cdx-option-other${state.choice === 'other' ? ' selected' : ''}`,
+            disabled: busy,
+            onClick: () => update(q.id, { choice: 'other' }),
+          },
+            h('span', { className: 'cdx-option-radio', 'aria-hidden': true }),
+            h('span', { className: 'cdx-option-body' }, h('span', { className: 'cdx-option-label' }, '其他…'))) : null,
+          (q.options.length === 0 || state.choice === 'other') ? h(P.Input, {
+            className: 'cdx-question-input',
+            type: q.isSecret ? 'password' : 'text',
+            autoComplete: 'off',
+            value: typeof state.text === 'string' ? state.text : '',
+            placeholder: q.options.length === 0 ? (q.isSecret ? '输入你的回答（内容保密）' : '输入你的回答') : '输入其他回答',
+            disabled: busy,
+            onChange: (event) => update(q.id, { choice: q.options.length === 0 ? undefined : 'other', text: event.target.value }),
+          }) : null) : null)
+    }),
+    h('div', { className: 'cdx-approval-actions' },
+      h(P.Button, {
+        variant: 'primary', size: 'md', className: 'cdx-approval-btn', disabled: busy || !allAnswered,
+        onClick: submit,
+      }, '提交回答'),
+      h(P.Button, {
+        variant: 'ghost', size: 'md', className: 'cdx-approval-btn cdx-danger-btn', disabled: busy,
+        onClick: () => { onError(request, -32000, '用户跳过了回答') },
+      }, '跳过')))
+}
+
+function GenericRequestCard({ request, params, busy, onReject }) {
+  return h('div', { className: 'cdx-approval' },
+    h('div', { className: 'cdx-approval-title' }, h('span', { className: 'cdx-approval-icon' }, approvalIcon(request.method)), approvalTitle(request.method)),
+    h('div', { className: 'cdx-approval-text' }, '这类请求暂未在网页中提供专用表单；可以到 Codex CLI 中处理，或用下面的按钮回绝本次请求。'),
+    h('pre', { className: 'cdx-approval-command' }, JSON.stringify(params, null, 2).slice(0, 4000)),
+    h('div', { className: 'cdx-approval-actions' },
+      h(P.Button, {
+        variant: 'ghost', size: 'md', className: 'cdx-approval-btn cdx-danger-btn', disabled: busy,
+        onClick: () => onReject(request),
+      }, '拒绝并提示到 CLI 处理')))
+}
+
+function ServerRequestCard({ request, busy, onRespond, onError, thread }) {
+  const params = asRecord(request.params) || {}
+  const method = request.method
+  if (method === 'item/commandExecution/requestApproval') {
+    return h(CommandApprovalCard, { request, params, busy, onRespond, onError })
+  }
+  if (method === 'item/fileChange/requestApproval') {
+    return h(FileApprovalCard, { request, params, busy, onRespond, thread })
+  }
+  if (method === 'item/permissions/requestApproval') {
+    return h(PermissionsApprovalCard, { request, params, busy, onRespond, onError })
+  }
+  if (method === 'item/tool/requestUserInput') {
+    return h(UserInputRequestCard, { request, params, busy, onRespond, onError })
+  }
+  return h(GenericRequestCard, {
+    request, params, busy,
+    onReject: (req) => onError(req, -32601, 'dsh-codex 暂不支持在网页上处理该请求，请在 Codex CLI 中处理。'),
+  })
+}
+
+// ---------------------------------------------------------------- dialogs & misc
+
+function StatusDot({ status, size = 10 }) {
+  if (!status) return h(P.StateDot, { state: 'idle', size })
+  if (!status.url) return h(P.StateDot, { state: 'error', size })
+  if (status.connected) return h(P.StateDot, { state: 'done', size })
+  if (status.state === 'connecting') return h(P.StateDot, { state: 'ongoing', size })
+  return h(P.StateDot, { state: 'error', size })
 }
 
 function connectionText(status) {
@@ -660,11 +1257,96 @@ function connectionText(status) {
   return 'Codex 服务端未连接'
 }
 
+function RenameDialog({ open, initial, busy, onCancel, onSubmit }) {
+  const [name, setName] = useState(initial)
+  useEffect(() => { if (open) setName(initial) }, [open, initial])
+  const trimmed = name.trim()
+  return h(P.Modal, {
+    open,
+    onClose: busy ? () => {} : onCancel,
+    title: '重命名对话',
+    closeLabel: '关闭',
+    footer: [
+      h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
+      h(P.Button, { key: 'ok', variant: 'primary', size: 'md', disabled: busy || trimmed === '', onClick: () => onSubmit(trimmed) }, '保存'),
+    ],
+  }, h(P.Input, {
+    className: 'cdx-dialog-input',
+    value: name,
+    placeholder: '输入对话名称',
+    disabled: busy,
+    onChange: (event) => setName(event.target.value),
+  }))
+}
+
+function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
+  return h(P.Modal, {
+    open,
+    onClose: busy ? () => {} : onCancel,
+    title: '删除对话',
+    closeLabel: '关闭',
+    footer: [
+      h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
+      h(P.Button, { key: 'del', variant: 'primary', size: 'md', className: 'cdx-danger-primary', disabled: busy, onClick: onConfirm }, '删除对话'),
+    ],
+  }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
+}
+
+function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, busy }) {
+  const [open, setOpen] = useState(false)
+  const items = [
+    { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
+    { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
+    { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
+    { type: 'separator', id: 'sep-actions' },
+    { id: 'delete', label: '删除对话', danger: true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconTrashOutlineRegular, { size: 16 })) },
+  ]
+  const anchor = h('button', {
+    type: 'button',
+    className: 'cdx-picker-trigger cdx-icon-btn',
+    'aria-label': '会话操作',
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+    title: '会话操作',
+    onClick: () => { if (!busy) setOpen(!open) },
+  }, h(P.IconEllipsisOutlineRegular, { size: 16 }))
+  return h(P.Menu, {
+    open: open && !busy,
+    anchor,
+    items,
+    onSelect: (id) => {
+      setOpen(false)
+      if (id === 'rename') onRename()
+      else if (id === 'fork') onFork()
+      else if (id === 'archive') onArchive()
+      else if (id === 'delete') onDelete()
+    },
+    onClose: () => setOpen(false),
+    align: 'end',
+    portal: true,
+    listClassName: 'cdx-menu-list',
+  })
+}
+
+function CodexMark({ size = 24 }) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+    h('rect', { x: 2.5, y: 3.5, width: 19, height: 17, rx: 5, stroke: 'currentColor', strokeWidth: 1.5 }),
+    h('path', { d: 'M7.6 9.2l2.9 2.8-2.9 2.8', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    h('path', { d: 'M12.6 15h4', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }))
+}
+
+// ---------------------------------------------------------------- page
+
 function CodexPage() {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
   const [models, setModels] = useState([])
+  const modelsRef = useRef([])
+  const [profiles, setProfiles] = useState([])
+  const profilesRef = useRef([])
+  const [collabModes, setCollabModes] = useState([])
+  const collabModesRef = useRef([])
   const [selectedId, setSelectedId] = useState(null)
   const selectedIdRef = useRef(null)
   const [activeThread, setActiveThread] = useState(null)
@@ -677,8 +1359,21 @@ function CodexPage() {
   const [draft, setDraft] = useState('')
   const [newCwd, setNewCwd] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
-  const [busy, setBusy] = useState(false)
   const selectedModelRef = useRef('')
+  const [selectedEffort, setSelectedEffort] = useState('')
+  const selectedEffortRef = useRef('')
+  const [modeId, setModeId] = useState(DEFAULT_MODE_ID)
+  const modeIdRef = useRef(DEFAULT_MODE_ID)
+  const [approvalPolicy, setApprovalPolicy] = useState(DEFAULT_APPROVAL_POLICY)
+  const approvalPolicyRef = useRef(DEFAULT_APPROVAL_POLICY)
+  const [collabMode, setCollabMode] = useState('default')
+  const collabModeRef = useRef('default')
+  const [search, setSearch] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pane, setPane] = useState('list')
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [threadActionBusy, setThreadActionBusy] = useState(false)
   const draftRef = useRef('')
   const newCwdRef = useRef('')
   const scrollRef = useRef(null)
@@ -689,22 +1384,122 @@ function CodexPage() {
   useEffect(() => { activeThreadRef.current = activeThread }, [activeThread])
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
   useEffect(() => { selectedModelRef.current = selectedModel }, [selectedModel])
+  useEffect(() => { selectedEffortRef.current = selectedEffort }, [selectedEffort])
+  useEffect(() => { modeIdRef.current = modeId }, [modeId])
+  useEffect(() => { approvalPolicyRef.current = approvalPolicy }, [approvalPolicy])
+  useEffect(() => { collabModeRef.current = collabMode }, [collabMode])
+  useEffect(() => { modelsRef.current = models }, [models])
+  useEffect(() => { profilesRef.current = profiles }, [profiles])
+  useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
 
+  const applyThreadResult = useCallback((result) => {
+    const rec = asRecord(result)
+    if (!rec) return
+    const model = typeof rec.model === 'string' && rec.model !== '' ? rec.model : ''
+    if (model !== '') {
+      selectedModelRef.current = model
+      setSelectedModel(model)
+      const effort = typeof rec.reasoningEffort === 'string' && rec.reasoningEffort !== '' ? rec.reasoningEffort : ''
+      if (effort !== '') {
+        selectedEffortRef.current = effort
+        setSelectedEffort(effort)
+      } else {
+        const found = (modelsRef.current || []).find((m) => m && m.id === model)
+        const fallback = found && typeof found.defaultReasoningEffort === 'string' ? found.defaultReasoningEffort : ''
+        selectedEffortRef.current = fallback
+        setSelectedEffort(fallback)
+      }
+    }
+    const profileId = permissionIdFromThreadResult(rec)
+    if (profileId !== '') {
+      modeIdRef.current = profileId
+      setModeId(profileId)
+    }
+    if (typeof rec.approvalPolicy === 'string' && APPROVAL_POLICY_VALUES.has(rec.approvalPolicy)) {
+      approvalPolicyRef.current = rec.approvalPolicy
+      setApprovalPolicy(rec.approvalPolicy)
+    }
+    const collab = asRecord(rec.collaborationMode)
+    if (collab && (collab.mode === 'plan' || collab.mode === 'default')) {
+      collabModeRef.current = collab.mode
+      setCollabMode(collab.mode)
+    }
+  }, [])
+
+  const defaultModelChoice = useCallback(() => {
+    const list = Array.isArray(modelsRef.current) ? modelsRef.current : []
+    const preferred = list.find((m) => m && m.isDefault) || list[0] || null
+    if (preferred && typeof preferred.id === 'string') {
+      return { model: preferred.id, effort: typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : '' }
+    }
+    return { model: '', effort: '' }
+  }, [])
+
+  const defaultModeChoice = useCallback(() => {
+    const list = Array.isArray(profilesRef.current) ? profilesRef.current : []
+    const allowed = list.filter((p) => p && typeof p.id === 'string' && p.allowed !== false)
+    if (allowed.length > 0) {
+      const workspace = allowed.find((p) => p.id === DEFAULT_MODE_ID)
+      const chosen = workspace || allowed.find((p) => p.id === ':workspace') || allowed.find((p) => p.id === ':read-only') || allowed[0]
+      return { mode: chosen.id, approval: approvalPolicyForMode(chosen.id) }
+    }
+    return { mode: DEFAULT_MODE_ID, approval: DEFAULT_APPROVAL_POLICY }
+  }, [])
+
   const loadModels = useCallback(async () => {
+    let results
     try {
-      const result = await rpc('model/list', {})
-      const data = Array.isArray(result && result.data) ? result.data : []
+      results = await Promise.allSettled([
+        rpc('model/list', {}),
+        rpc('permissionProfile/list', {}),
+        rpc('collaborationMode/list', {}),
+      ])
+    } catch {
+      return
+    }
+    const [modelResult, profileResult, collabResult] = results
+    if (modelResult.status === 'fulfilled') {
+      const value = modelResult.value
+      const data = Array.isArray(value && value.data) ? value.data : []
+      modelsRef.current = data
       setModels(data)
       if (selectedModelRef.current === '' && data.length > 0) {
         const preferred = data.find((m) => m && m.isDefault) || data[0]
         if (preferred && typeof preferred.id === 'string') {
           selectedModelRef.current = preferred.id
           setSelectedModel(preferred.id)
+          const effort = typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : ''
+          if (effort !== '') {
+            selectedEffortRef.current = effort
+            setSelectedEffort(effort)
+          }
         }
       }
-    } catch { /* 模型列表失败不阻塞对话 */ }
+    }
+    if (profileResult.status === 'fulfilled') {
+      const value = profileResult.value
+      const data = Array.isArray(value && value.data) ? value.data : []
+      profilesRef.current = data
+      setProfiles(data)
+      const allowed = data.filter((p) => p && typeof p.id === 'string' && p.allowed !== false)
+      if (allowed.length > 0 && !allowed.some((p) => p.id === modeIdRef.current)) {
+        const workspace = allowed.find((p) => p.id === DEFAULT_MODE_ID)
+        const chosen = workspace || allowed.find((p) => p.id === ':read-only') || allowed[0]
+        modeIdRef.current = chosen.id
+        setModeId(chosen.id)
+        const approval = approvalPolicyForMode(chosen.id)
+        approvalPolicyRef.current = approval
+        setApprovalPolicy(approval)
+      }
+    }
+    if (collabResult.status === 'fulfilled') {
+      const value = collabResult.value
+      const data = Array.isArray(value && value.data) ? value.data : []
+      collabModesRef.current = data
+      setCollabModes(data)
+    }
   }, [])
 
   const loadThreads = useCallback(async () => {
@@ -831,6 +1626,14 @@ function CodexPage() {
           selectedIdRef.current = null
           setSelectedId(null)
           setActiveThread(null)
+          setPane('list')
+        }
+        return
+      }
+      case 'thread/settings/updated': {
+        if (params.threadId === activeId) {
+          const settings = asRecord(params.settings) || params
+          applyThreadResult(settings)
         }
         return
       }
@@ -988,6 +1791,12 @@ function CodexPage() {
     }
   }
 
+  const focusComposer = () => {
+    const coarse = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (coarse) return
+    setTimeout(() => { if (textareaRef.current) textareaRef.current.focus() }, 0)
+  }
+
   const startNew = () => {
     selectedIdRef.current = null
     setSelectedId(null)
@@ -995,18 +1804,28 @@ function CodexPage() {
     setLoadingThread(false)
     setAlert('')
     setDraft('')
+    draftRef.current = ''
     setBusy(false)
     forceScrollRef.current = true
-    const defaultModel = models.find((m) => m && m.isDefault) || models[0]
-    if (defaultModel && typeof defaultModel.id === 'string') {
-      selectedModelRef.current = defaultModel.id
-      setSelectedModel(defaultModel.id)
-    }
-    setTimeout(() => { if (textareaRef.current) textareaRef.current.focus() }, 0)
+    setPane('chat')
+    const modelChoice = defaultModelChoice()
+    selectedModelRef.current = modelChoice.model
+    setSelectedModel(modelChoice.model)
+    selectedEffortRef.current = modelChoice.effort
+    setSelectedEffort(modelChoice.effort)
+    const modeChoice = defaultModeChoice()
+    modeIdRef.current = modeChoice.mode
+    setModeId(modeChoice.mode)
+    approvalPolicyRef.current = modeChoice.approval
+    setApprovalPolicy(modeChoice.approval)
+    collabModeRef.current = 'default'
+    setCollabMode('default')
+    focusComposer()
   }
 
   const openThread = async (id) => {
     if (!id || busy) return
+    setPane('chat')
     if (selectedIdRef.current === id && activeThreadRef.current) return
     selectedIdRef.current = id
     setSelectedId(id)
@@ -1021,8 +1840,7 @@ function CodexPage() {
       if (thread) {
         const normalized = normalizeThread(thread)
         setActiveThread(normalized)
-        const model = (result && typeof result.model === 'string' && result.model) || normalized.model || ''
-        if (model) { selectedModelRef.current = model; setSelectedModel(model) }
+        applyThreadResult(result)
         upsertThreadSummaryState(thread)
       }
     } catch (error) {
@@ -1047,6 +1865,11 @@ function CodexPage() {
     }
   }
 
+  const planAvailable = useMemo(() => {
+    const list = Array.isArray(collabModes) ? collabModes : []
+    return list.some((m) => m && m.mode === 'plan')
+  }, [collabModes])
+
   const handleSend = async () => {
     const text = draft.trim()
     if (text === '' || busy) return
@@ -1060,30 +1883,66 @@ function CodexPage() {
     draftRef.current = ''
     try {
       let threadId = selectedIdRef.current
-      const model = selectedModelRef.current
+      let model = selectedModelRef.current
+      let effort = selectedEffortRef.current
+      const mode = modeIdRef.current
+      const approval = approvalPolicyRef.current
+      const isPlan = collabModeRef.current === 'plan'
+      const planSupported = (collabModesRef.current || []).some((m) => m && m.mode === 'plan')
       if (!threadId) {
         const cwd = (newCwdRef.current || (statusRef.current.config && statusRef.current.config.defaultCwd) || '').trim()
-        const started = await rpc('thread/start', { ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) })
+        const started = await rpc('thread/start', {
+          ...(cwd ? { cwd } : {}),
+          ...(model ? { model } : {}),
+          ...(mode ? { permissions: mode } : {}),
+          ...(approval ? { approvalPolicy: approval } : {}),
+        })
         const thread = started && started.thread
         if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回新线程。')
         threadId = thread.id
         selectedIdRef.current = threadId
         setSelectedId(threadId)
+        setPane('chat')
         const normalized = normalizeThread(thread)
         normalized.turns = []
         setActiveThread(normalized)
-        setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== threadId)])
-        if (started && typeof started.model === 'string' && started.model) {
-          selectedModelRef.current = started.model
-          setSelectedModel(started.model)
+        setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== threadId)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        applyThreadResult(started)
+        // thread/start 不接受 effort / collaborationMode，响应里带的是默认值；
+        // 新线程首回合要保留用户在界面上选好的推理强度与计划模式。
+        const startedModel = started && typeof started.model === 'string' && started.model !== '' ? started.model : ''
+        if (startedModel !== '') model = startedModel
+        if (effort !== '') {
+          selectedEffortRef.current = effort
+          setSelectedEffort(effort)
+        } else {
+          effort = selectedEffortRef.current
         }
+        collabModeRef.current = isPlan ? 'plan' : 'default'
+        setCollabMode(isPlan ? 'plan' : 'default')
         forceScrollRef.current = true
       }
-      const turnResult = await rpc('turn/start', {
+      const effectiveMode = modeIdRef.current || mode
+      const effectiveApproval = approvalPolicyRef.current || approval
+      const turnParams = {
         threadId,
         input: [{ type: 'text', text }],
         ...(model ? { model } : {}),
-      })
+        ...(effort ? { effort } : {}),
+        ...(effectiveMode ? { permissions: effectiveMode } : {}),
+        ...(effectiveApproval ? { approvalPolicy: effectiveApproval } : {}),
+      }
+      if (planSupported && model) {
+        turnParams.collaborationMode = {
+          mode: isPlan ? 'plan' : 'default',
+          settings: {
+            model,
+            ...(effort ? { reasoning_effort: effort } : {}),
+            developer_instructions: null,
+          },
+        }
+      }
+      const turnResult = await rpc('turn/start', turnParams)
       if (turnResult && turnResult.turn) {
         setActiveThread((prev) => (prev && prev.id === threadId ? upsertTurn(prev, turnResult.turn) : prev))
       }
@@ -1095,11 +1954,11 @@ function CodexPage() {
     }
   }
 
-  const answerApproval = async (request, result) => {
+  const answerRequest = async (request, result) => {
     setResponding(true)
-    setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     try {
       await postRespond({ requestId: request.requestId, result })
+      setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error))
       void refreshStatus()
@@ -1108,16 +1967,130 @@ function CodexPage() {
     }
   }
 
-  const rejectApproval = async (request, message) => {
+  const rejectRequest = async (request, code, message) => {
     setResponding(true)
-    setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     try {
-      await postRespond({ requestId: request.requestId, error: { code: -32601, message } })
+      await postRespond({ requestId: request.requestId, error: { code: typeof code === 'number' ? code : -32000, message } })
+      setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error))
       void refreshStatus()
     } finally {
       setResponding(false)
+    }
+  }
+
+  const handleModeChange = (id) => {
+    modeIdRef.current = id
+    setModeId(id)
+    const approval = approvalPolicyForMode(id)
+    approvalPolicyRef.current = approval
+    setApprovalPolicy(approval)
+  }
+
+  const handleModelChange = (id) => {
+    selectedModelRef.current = id
+    setSelectedModel(id)
+    const found = (modelsRef.current || []).find((m) => m && m.id === id)
+    const efforts = found && Array.isArray(found.supportedReasoningEfforts) ? found.supportedReasoningEfforts : []
+    const ids = efforts.map((e) => asRecord(e) && e.reasoningEffort).filter((v) => typeof v === 'string')
+    let nextEffort = selectedEffortRef.current
+    if (!ids.includes(nextEffort)) {
+      nextEffort = found && typeof found.defaultReasoningEffort === 'string' && found.defaultReasoningEffort !== ''
+        ? found.defaultReasoningEffort
+        : (ids[0] || '')
+    }
+    selectedEffortRef.current = nextEffort
+    setSelectedEffort(nextEffort)
+  }
+
+  const handleEffortChange = (id) => {
+    selectedEffortRef.current = id
+    setSelectedEffort(id)
+  }
+
+  const togglePlanMode = () => {
+    const next = collabModeRef.current === 'plan' ? 'default' : 'plan'
+    collabModeRef.current = next
+    setCollabMode(next)
+  }
+
+  // thread actions
+  const removeActiveThreadLocally = (id) => {
+    setThreads((prev) => prev.filter((t) => t.id !== id))
+    if (selectedIdRef.current === id) {
+      selectedIdRef.current = null
+      setSelectedId(null)
+      setActiveThread(null)
+      setPane('list')
+    }
+  }
+
+  const renameThread = async (name) => {
+    const id = selectedIdRef.current
+    if (!id) return
+    setThreadActionBusy(true)
+    try {
+      await rpc('thread/name/set', { threadId: id, name })
+      setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, name } : t)))
+      setActiveThread((prev) => (prev && prev.id === id ? { ...prev, name } : prev))
+      setRenameOpen(false)
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error))
+    } finally {
+      setThreadActionBusy(false)
+    }
+  }
+
+  const forkThread = async () => {
+    const id = selectedIdRef.current
+    if (!id || threadActionBusy) return
+    setThreadActionBusy(true)
+    try {
+      const result = await rpc('thread/fork', { threadId: id })
+      const thread = result && result.thread
+      if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回分叉后的线程。')
+      const normalized = normalizeThread(thread)
+      selectedIdRef.current = thread.id
+      setSelectedId(thread.id)
+      setActiveThread(normalized)
+      setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== thread.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      applyThreadResult(result)
+      setPane('chat')
+      forceScrollRef.current = true
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error))
+    } finally {
+      setThreadActionBusy(false)
+    }
+  }
+
+  const archiveThread = async () => {
+    const id = selectedIdRef.current
+    if (!id || threadActionBusy) return
+    setThreadActionBusy(true)
+    try {
+      await rpc('thread/archive', { threadId: id })
+      removeActiveThreadLocally(id)
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error))
+    } finally {
+      setThreadActionBusy(false)
+    }
+  }
+
+  const deleteThread = async () => {
+    const id = selectedIdRef.current
+    if (!id) return
+    setThreadActionBusy(true)
+    try {
+      await rpc('thread/delete', { threadId: id })
+      setDeleteOpen(false)
+      removeActiveThreadLocally(id)
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error))
+    } finally {
+      setThreadActionBusy(false)
     }
   }
 
@@ -1140,16 +2113,95 @@ function CodexPage() {
     }
   }, [activeThread, pending, loadingThread])
 
+  const permissionOptions = useMemo(() => {
+    const raw = Array.isArray(profiles) && profiles.length > 0
+      ? profiles
+      : [
+        { id: ':read-only', allowed: true },
+        { id: ':workspace', allowed: true },
+        { id: ':danger-full-access', allowed: true },
+      ]
+    const seen = new Set()
+    const out = []
+    for (const entry of raw) {
+      const rec = asRecord(entry)
+      if (!rec || typeof rec.id !== 'string' || seen.has(rec.id)) continue
+      seen.add(rec.id)
+      const vis = permissionVisual(rec.id, typeof rec.description === 'string' ? rec.description : null)
+      out.push({
+        id: rec.id,
+        text: vis.label,
+        label: vis.label,
+        description: vis.description,
+        approvalPolicy: vis.approvalPolicy,
+        icon: vis.menuIcon,
+        triggerIcon: vis.triggerIcon,
+        disabled: rec.allowed === false,
+      })
+    }
+    if (typeof modeId === 'string' && modeId !== '' && !seen.has(modeId)) {
+      const vis = permissionVisual(modeId, null)
+      out.push({
+        id: modeId,
+        text: vis.label,
+        label: vis.label,
+        description: vis.description,
+        approvalPolicy: approvalPolicyRef.current,
+        icon: vis.menuIcon,
+        triggerIcon: vis.triggerIcon,
+        disabled: false,
+      })
+    }
+    return out
+  }, [profiles, modeId])
+
+  const currentModeOption = permissionOptions.find((o) => o.id === modeId) || permissionOptions[0] || null
+
   const modelOptions = useMemo(() => {
     const list = Array.isArray(models) ? models.slice() : []
     if (selectedModel && !list.some((m) => m && m.id === selectedModel)) list.unshift({ id: selectedModel, displayName: selectedModel })
-    return list
+    return list.filter((m) => m && typeof m.id === 'string').map((m) => ({
+      id: m.id,
+      text: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
+      label: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
+      description: typeof m.description === 'string' ? m.description : null,
+    }))
   }, [models, selectedModel])
+
+  const currentModel = useMemo(() => (Array.isArray(models) ? models.find((m) => m && m.id === selectedModel) : null), [models, selectedModel])
+
+  const effortOptions = useMemo(() => {
+    const supported = currentModel && Array.isArray(currentModel.supportedReasoningEfforts) ? currentModel.supportedReasoningEfforts : []
+    const out = []
+    for (const raw of supported) {
+      const rec = asRecord(raw)
+      if (!rec || typeof rec.reasoningEffort !== 'string' || rec.reasoningEffort === '') continue
+      out.push({
+        id: rec.reasoningEffort,
+        text: effortLabel(rec.reasoningEffort),
+        label: effortLabel(rec.reasoningEffort),
+        description: typeof rec.description === 'string' ? rec.description : null,
+      })
+    }
+    if (selectedEffort && !out.some((o) => o.id === selectedEffort)) {
+      out.push({ id: selectedEffort, text: effortLabel(selectedEffort), label: effortLabel(selectedEffort), description: null })
+    }
+    return out
+  }, [currentModel, selectedEffort])
+
+  const filteredThreads = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (q === '') return threads
+    return threads.filter((t) => {
+      const haystack = [threadTitle(t), t.preview || '', t.cwd || '', t.model || ''].join('\n').toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [threads, search])
 
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
   const threadModelLabel = (() => {
-    const found = models.find((m) => m && m.id === displayModel)
+    const found = (Array.isArray(models) ? models : []).find((m) => m && m.id === displayModel)
     return found && typeof found.displayName === 'string' && found.displayName !== '' ? found.displayName : displayModel
   })()
 
@@ -1158,40 +2210,84 @@ function CodexPage() {
     const nodes = []
     for (const turn of turns) {
       const items = Array.isArray(turn.items) ? turn.items : []
-      for (const item of items) {
-        const node = renderItem(item, `${turn.id}-${item && item.id}`)
+      const isLastTurn = turn === turns[turns.length - 1]
+      const running = turn.status === 'inProgress'
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        const streaming = running && isLastTurn && i === items.length - 1
+        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming })
         if (node) nodes.push(node)
       }
       if (turn.error && typeof turn.error.message === 'string' && turn.error.message !== '') {
         nodes.push(h('div', { className: 'cdx-msg-error', key: `${turn.id}-err` }, turn.error.message))
       }
-      if (turn.status === 'inProgress' && items.length === 0) {
-        nodes.push(h('div', { className: 'cdx-turn-note', key: `${turn.id}-wait` }, 'Codex 正在思考…'))
+      if (running && items.length === 0) {
+        nodes.push(h('div', { className: 'cdx-turn-note', key: `${turn.id}-wait` },
+          h(P.StateDot, { state: 'ongoing', size: 14 }), 'Codex 正在思考…'))
+      }
+      if (Array.isArray(turn.plan) && turn.plan.length > 0) {
+        nodes.push(h('div', { className: 'cdx-plan-card', key: `${turn.id}-plan` },
+          h('div', { className: 'cdx-plan-title' }, h(P.IconPlanOutlineRegular, { size: 14 }), '计划'),
+          turn.plan.map((step, index) => {
+            const rec = asRecord(step) || {}
+            const status = rec.status
+            const state = status === 'completed' ? 'done' : status === 'inProgress' ? 'ongoing' : 'idle'
+            return h('div', { className: 'cdx-plan-step', key: index },
+              h(P.StateDot, { state, size: 12 }),
+              h('span', { className: 'cdx-plan-step-text' }, typeof rec.step === 'string' ? rec.step : (typeof rec.text === 'string' ? rec.text : JSON.stringify(rec))))
+          })))
       }
     }
     return nodes
   }
 
   const cwdDisplay = activeThread && activeThread.cwd ? activeThread.cwd : (newCwd || (status && status.config && status.config.defaultCwd) || '')
+  const groups = groupThreads(filteredThreads)
+  const canFork = Boolean(selectedId && activeThread)
 
-  return h('div', { className: 'cdx-root' },
+  return h('div', { className: 'cdx-root', 'data-mobile-pane': pane },
     h('style', null, CSS),
     // ---- side ----
     h('aside', { className: 'cdx-side' },
       h('div', { className: 'cdx-side-head' },
         h('div', { className: 'cdx-brand-row' },
           h('span', { className: 'cdx-brand' }, h(CodexMark, { size: 18 }), 'Codex'),
-          h('button', { className: 'cdx-icon-btn', title: '刷新会话列表', 'aria-label': '刷新会话列表', onClick: () => { void loadThreads(); void loadModels(); void refreshStatus() } }, h(IconRefresh))),
-        h('button', { className: 'cdx-new-btn', onClick: startNew }, h(IconPlus), '新对话'),
+          h('div', { className: 'cdx-side-head-actions' },
+            h(P.Tooltip, { label: '刷新会话列表', side: 'bottom', portal: true },
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-icon-btn',
+                'aria-label': '刷新会话列表',
+                icon: h(P.IconRefreshOutlineRegular, { size: 16 }),
+                onClick: () => { void loadThreads(); void loadModels(); void refreshStatus() },
+              })))),
+        h(P.Button, {
+          variant: 'outline', size: 'md', className: 'cdx-new-btn',
+          icon: h(P.IconPlusOutlineRegular, { size: 16 }),
+          onClick: startNew,
+        }, '新对话'),
+        h(P.Input, {
+          className: 'cdx-search',
+          icon: h(P.IconSearchOutlineRegular, { size: 16 }),
+          placeholder: '搜索对话',
+          value: search,
+          onChange: (event) => setSearch(event.target.value),
+          'aria-label': '搜索对话',
+        }),
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
-          h(StatusLine, { status }), connectionText(status))),
+          h(StatusDot, { status }), connectionText(status)),
+        pending.length > 0 ? h('button', {
+          type: 'button', className: 'cdx-pending-hint',
+          onClick: () => setPane('chat'),
+        }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pending.length}`) : null),
       h('div', { className: 'cdx-list' },
         listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
-        threads.length === 0 && !listError ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
-        groupThreads(threads).map((group) => h('div', { key: group.label },
+        !listError && filteredThreads.length === 0 && search.trim() !== '' ? h('div', { className: 'cdx-list-empty' }, '没有匹配的对话。') : null,
+        !listError && threads.length === 0 && search.trim() === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
+        groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),
           group.items.map((thread) => h('button', {
             key: thread.id,
+            type: 'button',
             className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}`,
             onClick: () => { void openThread(thread.id) },
             title: threadTitle(thread),
@@ -1209,32 +2305,57 @@ function CodexPage() {
       h('header', { className: 'cdx-header' },
         h('div', { className: 'cdx-title-row' },
           h('div', { className: 'cdx-title-cluster' },
+            h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-back-btn',
+              'aria-label': '返回会话列表',
+              icon: h(P.IconChevronLeftOutlineRegular, { size: 16 }),
+              onClick: () => setPane('list'),
+            }),
             h('span', { className: 'cdx-title', title }, title),
-            displayModel ? h('span', { className: 'cdx-model-badge' }, threadModelLabel) : null),
+            displayModel ? h(P.Tag, { tone: 'neutral', className: 'cdx-model-badge' }, threadModelLabel) : null),
           h('div', { className: 'cdx-header-right' },
-            h('span', { className: 'cdx-conn' }, h(StatusLine, { status }), status && status.connected ? '已连接' : (status && status.state === 'connecting' ? '连接中' : '未连接')))),
-        h('div', { className: 'cdx-tabs' }, h('button', { className: 'cdx-tab active', type: 'button' }, '对话'))),
+            h('span', { className: 'cdx-conn', title: connectionText(status) }, h(StatusDot, { status }), h('span', { className: 'cdx-conn-label' }, status && status.connected ? '已连接' : (status && status.state === 'connecting' ? '连接中' : '未连接'))),
+            selectedId && activeThread ? h(ThreadActionsMenu, {
+              busy: threadActionBusy,
+              onRename: () => setRenameOpen(true),
+              onFork: () => { void forkThread() },
+              onArchive: () => { void archiveThread() },
+              onDelete: () => setDeleteOpen(true),
+            }) : null)),
+        h('div', { className: 'cdx-tabs' }, h('span', { className: 'cdx-tab active' }, '对话'))),
       h('div', { className: 'cdx-scroll', ref: scrollRef },
         h('div', { className: 'cdx-column' },
           loadingThread ? h('div', { className: 'cdx-loading' }, '正在加载会话…') : null,
           !loadingThread && !activeThread ? h('div', { className: 'cdx-welcome' },
             h('div', { className: 'cdx-welcome-mark' }, h(CodexMark, { size: 44 })),
             h('div', { className: 'cdx-welcome-title' }, 'Codex'),
-            h('div', { className: 'cdx-welcome-sub' }, '对话与历史由独立 Codex 服务端保存。在下方输入消息开始，或从左侧打开已有会话。')) : null,
+            h('div', { className: 'cdx-welcome-sub' }, '对话与历史由独立 Codex 服务端保存。在下方输入消息开始，或从会话列表打开已有对话。')) : null,
           activeThread ? renderItems(activeThread) : null)),
       h('div', { className: 'cdx-composer-wrap' },
         h('div', { className: 'cdx-composer-column' },
           alert ? h('div', { className: 'cdx-alert' },
             h('span', { className: 'cdx-alert-text' }, alert),
-            h('button', { className: 'cdx-alert-close', 'aria-label': '关闭提示', onClick: () => setAlert('') }, '×')) : null,
+            h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-alert-close',
+              'aria-label': '关闭提示',
+              icon: h(P.IconCloseOutlineRegular, { size: 14 }),
+              onClick: () => setAlert(''),
+            })) : null,
           pending.length > 0 ? h('div', { className: 'cdx-approvals' },
-            pending.map((request) => h(ApprovalCard, { key: request.requestId, request, busy: responding, onAnswer: answerApproval, onReject: rejectApproval }))) : null,
+            pending.map((request) => h(ServerRequestCard, {
+              key: request.requestId,
+              request,
+              busy: responding,
+              onRespond: answerRequest,
+              onError: rejectRequest,
+              thread: activeThread,
+            }))) : null,
           h('div', { className: 'cdx-composer' },
             h('textarea', {
               className: 'cdx-textarea',
               ref: textareaRef,
               rows: 1,
-              placeholder: status && status.connected ? '给 Codex 发消息…（Enter 发送，Shift+Enter 换行）' : 'Codex 服务端未连接…',
+              placeholder: status && status.connected ? '给 Codex 发消息…' : 'Codex 服务端未连接…',
               value: draft,
               onChange: (event) => { setDraft(event.target.value); draftRef.current = event.target.value },
               onKeyDown: (event) => {
@@ -1246,31 +2367,81 @@ function CodexPage() {
             }),
             h('div', { className: 'cdx-composer-bar' },
               h('div', { className: 'cdx-composer-meta' },
-                modelOptions.length > 0 ? h('select', {
-                  className: 'cdx-select',
+                permissionOptions.length > 0 ? h(MenuPicker, {
+                  value: modeId,
+                  options: permissionOptions,
+                  onChange: handleModeChange,
+                  icon: currentModeOption ? currentModeOption.triggerIcon : permissionVisual(modeId, null).triggerIcon,
+                  ariaLabel: `权限模式，当前：${currentModeOption ? currentModeOption.text : modeId}`,
+                }) : null,
+                planAvailable ? h(P.Button, {
+                  variant: 'ghost', size: 'sm',
+                  className: `cdx-plan-btn${collabMode === 'plan' ? ' active' : ''}`,
+                  icon: h(P.IconPlanOutlineRegular, { size: 16 }),
+                  'aria-pressed': collabMode === 'plan',
+                  title: collabMode === 'plan' ? '计划模式：先澄清需求并制定计划，不直接执行' : '切换到计划模式',
+                  disabled: !selectedModel,
+                  onClick: togglePlanMode,
+                }, '计划') : null,
+                modelOptions.length > 0 ? h(MenuPicker, {
                   value: selectedModel,
-                  title: '模型',
-                  onChange: (event) => { setSelectedModel(event.target.value); selectedModelRef.current = event.target.value },
-                }, modelOptions.map((m) => h('option', { key: m.id, value: m.id }, m.displayName || m.id))) : null,
-                activeThread ? h('span', { className: 'cdx-chip', title: cwdDisplay }, cwdDisplay)
-                  : h('input', {
-                    className: 'cdx-cwd-input',
+                  options: modelOptions,
+                  onChange: handleModelChange,
+                  ariaLabel: `模型，当前：${threadModelLabel}`,
+                  display: threadModelLabel || '模型',
+                  triggerClassName: 'cdx-model-trigger',
+                }) : null,
+                effortOptions.length > 0 ? h(MenuPicker, {
+                  value: selectedEffort,
+                  options: effortOptions,
+                  onChange: handleEffortChange,
+                  icon: h(P.IconThinkOutlineRegular, { size: 14 }),
+                  ariaLabel: `推理强度，当前：${effortLabel(selectedEffort)}`,
+                  display: effortLabel(selectedEffort),
+                  triggerClassName: 'cdx-effort-trigger',
+                }) : null,
+                activeThread
+                  ? (cwdDisplay ? h('span', { className: 'cdx-cwd-chip', title: cwdDisplay },
+                    h(P.IconFolderOpenRegular, { size: 14 }),
+                    h('span', { className: 'cdx-cwd-chip-text' }, cwdDisplay)) : null)
+                  : h(P.Input, {
+                    className: 'cdx-cwd-field',
+                    icon: h(P.IconFolderOpenRegular, { size: 16 }),
                     value: newCwd,
                     placeholder: '工作目录（默认用户主目录）',
                     title: '新对话的工作目录',
+                    'aria-label': '新对话的工作目录',
                     onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
                   })),
-              turnRunning
-                ? h('button', { className: 'cdx-send stop', title: '停止这一回合', 'aria-label': '停止', onClick: () => { void stopTurn() } }, h(IconStop))
-                : h('button', {
-                  className: 'cdx-send',
-                  title: '发送',
-                  'aria-label': '发送',
-                  disabled: busy || draft.trim() === '' || !(status && status.connected),
-                  onClick: () => { void handleSend() },
-                }, h(IconSend)))),
-          h('div', { className: 'cdx-composer-foot' }, '会话、工具执行与历史全部来自 Codex · 不依赖 DSH 会话核心'))))
-  )
+              h('div', { className: 'cdx-composer-send' },
+                turnRunning
+                  ? h(P.Button, {
+                    variant: 'primary', size: 'md', className: 'cdx-send stop',
+                    'aria-label': '停止这一回合', title: '停止这一回合',
+                    icon: h(P.IconStopFillRegular, { size: 14 }),
+                    onClick: () => { void stopTurn() },
+                  })
+                  : h(P.Button, {
+                    variant: 'primary', size: 'md', className: 'cdx-send',
+                    'aria-label': '发送', title: '发送',
+                    disabled: busy || draft.trim() === '' || !(status && status.connected),
+                    icon: h(P.IconSendOutlineRegular, { size: 18 }),
+                    onClick: () => { void handleSend() },
+                  })))),
+          h('div', { className: 'cdx-composer-foot' }, 'Enter 发送 · Shift+Enter 换行 · 会话与历史由 Codex 保存')))),
+    h(RenameDialog, {
+      open: renameOpen,
+      initial: activeThread ? (activeThread.name || '') : '',
+      busy: threadActionBusy,
+      onCancel: () => { if (!threadActionBusy) setRenameOpen(false) },
+      onSubmit: (name) => { void renameThread(name) },
+    }),
+    h(ConfirmDeleteDialog, {
+      open: deleteOpen,
+      busy: threadActionBusy,
+      onCancel: () => { if (!threadActionBusy) setDeleteOpen(false) },
+      onConfirm: () => { void deleteThread() },
+    }))
 }
 
 class CodexPanelBoundary extends Component {

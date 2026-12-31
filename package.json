@@ -1,6 +1,6 @@
 {
   "name": "@momojie-s/dsh-codex",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH 插件：在 DSH Web 里嵌入连接独立 Codex app-server 的 Codex 对话页，并把 codex CLI 封装成 Agent 工具",
   "type": "module",
   "main": "lib/index.js",

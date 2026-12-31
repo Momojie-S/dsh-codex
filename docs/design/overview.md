@@ -3,8 +3,9 @@
 ## 目标 / 非目标
 
 **目标**
-- 在 DSH Web 左栏增加 Codex 标签页，主面板渲染一套仿 DSH Web 风格的独立 Codex 对话界面。
+- 在 DSH Web 左栏增加 Codex 标签页，主面板渲染一套与 DSH Web 视觉、交互一致的独立 Codex 对话界面，并适配移动端单列布局。
 - 对话、流式输出、工具执行卡片、审批、会话列表与历史全部来自独立的 Codex app-server；插件不依赖 DSH 会话日志/Agent 运行时，也不保存 Codex 历史。
+- 尽量放开 Codex 自身能力：转发全部应用层 JSON-RPC、启用 experimental API、提供权限模式/计划模式/推理强度选择，并真实应答权限与提问类服务端请求。
 - 把官方 `codex` CLI 封装成 DSH Agent 工具，供 Agent 发起/续接 Codex 对话，并查看线程列表与历史摘要。
 - 不负责网络代理本身：Codex 服务端与 CLI 经 `~/.codex/.env` → workbench 出口网关 `127.0.0.1:21013` 出网；插件不做代理预检。
 
@@ -12,6 +13,7 @@
 - 管理 Codex 的进程生命周期、登录态、配置、代理或网络策略（由独立的服务端与 `momojie-assistant/ops/home/codex/` 自启脚本负责）。
 - 把 Codex 网页内容写入 DSH 会话或出现在 DSH 会话列表里。
 - 替换/魔改 Codex 的模型或工具策略；插件只调用 Codex 公开的 app-server JSON-RPC 与 `codex exec`。
+- 在插件侧维护 RPC 白名单或额外的权限闸门：DSH Web 路由已有登录/鉴权与来源检查，Codex 服务端本身只监听回环。
 
 ## 组成
 
@@ -20,6 +22,7 @@
   └─ Client 半部：@momojie-s/dsh-codex/client
        ├─ sidebar.panellist 图标（id=codex，locale 标签「Codex」）
        └─ main keyed slot `codex`：CodexPage（React）
+             │ 官方组件库 @deepseek-ai/dsh-client-ui-primitives（Platform baseline external）
              │ 同源 HTTP：/api/plugin-codex/status、/events(SSE)、/rpc、/respond
              ▼
 DSH Host（web profile 内的插件宿主半部）
@@ -41,28 +44,39 @@ DSH Host（web profile 内的插件宿主半部）
 
 ### 独立 Codex app-server
 - 由 `Codex AppServer AutoStart` 计划任务登录自启：`node codex.js app-server --listen ws://127.0.0.1:21015`，只绑回环、无鉴权。
-- 插件加载时 `CodexBridge.start()` 建立 WebSocket，发送 `initialize`（`clientInfo` 自报 `dsh_codex`）后收 `initialized`；断线按 1s→2s→4s→8s→10s 退避重连，重连后重新握手。
+- 插件加载时 `CodexBridge.start()` 建立 WebSocket，发送 `initialize`（`clientInfo` 自报 `dsh_codex`，并带 `capabilities: { experimentalApi: true }`）后收 `initialized`；断线按 1s→2s→4s→8s→10s 退避重连，重连后重新握手。
+- `experimentalApi` 用来访问 `collaborationMode/list`、计划模式与相关实验能力；Codex 服务端不支持这些能力时对应列表为空、UI 自动隐藏相关控件。
 - 多个 DSH 页面/重载共享同一个 app-server 与同一个线程存储；DSH 重启不打断 Codex 回合。
 
 ### Host 路由（`/api/plugin-codex`）
 - `GET /status`：桥接状态快照 + 当前 volatile 配置（appServerUrl/codexBin/defaultCwd）。
 - `GET /events`：SSE，首帧推当前状态与挂起的服务端请求，随后实时转发所有桥接事件（状态、通知、server request、server request resolved）。心跳注释每 15 秒。
-- `POST /rpc`：白名单转发浏览器发起的 JSON-RPC（thread/start|resume|fork|list|read|archive|unarchive|name/set|turns/list|items/list|items/read、turn/start|steer|interrupt、model/list、account/read、collaborationMode/list、config/read 等）；返回 `{ok, result}` 或 `{ok:false, error:{message,code,data}}`。
-- `POST /respond`：浏览器对服务端反向请求（命令/文件审批）的应答；映射回原 JSON-RPC id。
+- `POST /rpc`：把浏览器发起的 JSON-RPC **全部透传**给 Codex app-server（不再维护方法白名单），返回 `{ok, result}` 或 `{ok:false, error:{message,code,data}}`。路由沿用 DSH Web 的登录/鉴权；这样 Codex 新增的线程操作、配置、搜索、目标、技能、MCP 状态等能力无需插件逐版本放行。
+- `POST /respond`：浏览器对服务端反向请求（命令/文件审批、权限请求、提问等）的应答；映射回原 JSON-RPC id，支持 `result` 与 `error` 两种应答。
 - 路由由 `ctx.webServer.register` 注册，沿用 DSH 的默认 `required` 鉴权与来源检查。
 
 ### 服务端反向请求
 - Codex app-server 发来带 `id` 且有 `method` 的 JSON-RPC 请求时，`CodexBridge` 分配短 id（`s1`、`s2`…）挂起并广播 `server-request`。
 - 浏览器应答后 Host 用原 `id` 回发 `{result}` 或 `{error}`；收到 Codex 的 `serverRequest/resolved` 通知（`requestId` = 原 rpc id）或连接断开时清理挂起项并广播。
-- 第一版 UI 可决定：命令执行/文件改动审批（accept / acceptForSession / decline / cancel）；权限、提问等其它请求回 JSON-RPC error 并提示去 CLI 处理。
+- 浏览器端的请求卡片：
+  - 命令执行审批：按 `availableDecisions` 动态生成按钮，支持 `accept`、`acceptForSession`、`decline`、`cancel`、`acceptWithExecpolicyAmendment`、`applyNetworkPolicyAmendment`。
+  - 文件改动审批：展示条目的路径/diff（如线程中已有该条目），四种决定同上。
+  - 权限请求（`item/permissions/requestApproval`）：解析 `permissions.fileSystem.entries` / legacy `read`/`write` 与 `network.enabled`，允许时回 `{permissions, scope:'turn'|'session'}`，拒绝时回 JSON-RPC error（Codex 将其视为空权限授予）。
+  - 用户提问（`item/tool/requestUserInput`）：渲染多问题表单，选项单选 + `isOther` 自由输入 + `isSecret` 密码输入；提交回 `{answers: {[questionId]: {answers:[text]}}}`，跳过时回 JSON-RPC error（Codex 收到空 answers）。
+  - 其余请求（如 MCP elicitation、动态工具调用、账号刷新）暂显示通用请求详情并允许拒绝/提示到 CLI；后续可按同一机制补充专用表单。
 
 ### 浏览器页面
-- 通过 `ctx.slots.inject('main' / 'sidebar.panellist')` 注册；没有使用 Harness Client 包作为模块依赖，仅通过 loader 的 `require('react')` 取 React。
-- 外观抄 DSH Web：`--dsw-*` 主题变量；用户气泡 `--cdx-user-bubble`（由 `--dsw-alias-state-business-primary` 与底色 mix 出来的浅蓝，浅色主题实测 rgb(237,243,254)，与 DSH 一致）；助手 markdown 无气泡、14px/24px；输入框圆角 28px、居中最大宽 1794px；消息区最大宽 1760px、左右 32px 内边距；头部 76px 高、标题 + 「对话」tab 样式。
+- 通过 `ctx.slots.inject('main' / 'sidebar.panellist')` 注册；bundle 内通过 loader 的 `require('@deepseek-ai/dsh-client-ui-primitives')` 直用官方组件库，`react` 通过 loader 的 `require('react')` 获取；官方组件树由 ErrorBoundary 包住。
+- 使用的官方组件：`MarkdownText`（完整 GFM/代码高亮/数学公式）、`UserMessageBubble`、`TerminalBlock`、`DisclosureRow`、`CodeBlock`（diff 模式）、`JsonBlock`、`WebBlock`、`Menu`、`Button`、`Input`、`Tag`、`StateDot`、`Modal`、`Tooltip`、`TextShimmer`、权限图标族与常用图标。样式只使用 `--dsw-*` 主题变量与官方组件自带样式；插件 CSS 主要做布局骨架、间距、响应式与少量触发器配色。
+- 外观遵循 DSH Web：用户气泡/助手 Markdown 由官方组件原生渲染；输入框圆角 28px、居中最大宽 1794px；消息区最大宽 1760px、左右 32px 内边距；头部约 76px 高。
+- **权限模式**：`permissionProfile/list` 的结果映射为菜单项；内置 `:read-only` → 只读 + `approvalPolicy:'never'`、`:workspace` → 工作区内修改 + `'on-request'`、`:danger-full-access` → 完全访问 + `'never'`；自定义 profile 用服务端 `description`/id 展示并配 `on-request`。新对话在 `thread/start` 传 `permissions` + `approvalPolicy`；每个 `turn/start` 也携带当前 `permissions` + `approvalPolicy`，使已打开线程切换后对后续回合生效。打开线程时从 `thread/resume` 响应的 `activePermissionProfile.id` / `approvalPolicy` / `sandbox` 还原当前选择。
+- **模型 / 推理强度 / 计划模式**：`model/list` 提供模型与 `supportedReasoningEfforts`；`turn/start` 传 `model`、`effort`。`collaborationMode/list` 包含 `plan` 时显示「计划」开关（新对话默认 `default`）；每个回合传 `collaborationMode: {mode, settings: {model, reasoning_effort, developer_instructions: null}}`，从而可随时切换计划/默认模式。
 - 状态归并（重要）：`turn/completed` 通知的 `turn.items` 只包含最后一条 agentMessage（实测），所以本地按 turnId/itemId 累积合并，不得用通知里的 Turn.items 覆盖本地条目；历史刷新用独立的 `thread/read includeTurns` 结果整体替换。
 - 流式通知：`item/agentMessage/delta` 追加到对应 agentMessage；`item/reasoning/summaryTextDelta|textDelta` 落到临时字段，`item/completed` 用最终 reasoning 条目覆盖；`item/commandExecution/outputDelta` 追加输出；`item/fileChange/patchUpdated` 更新 changes。
-- 新建对话：首次发送时 `thread/start {cwd, model}` → `turn/start {threadId, input:[{type:'text',text}], model}`，线程立即加入左侧列表。
-- 打开历史线程：`thread/resume {threadId}`（返回含 turns 的线程）。断线重连后若当前有选中线程则 `thread/read includeTurns` 重新同步，弥补断线期间漏掉的通知。
+- 新建对话：首次发送时 `thread/start {cwd, model, permissions, approvalPolicy}` → `turn/start {threadId, input, model, effort, permissions, approvalPolicy, collaborationMode}`，线程立即加入左侧列表。
+- 打开历史线程：`thread/resume {threadId}`（返回含 turns 的线程与当前有效设置）。断线重连后若当前有选中线程则 `thread/read includeTurns` 重新同步，弥补断线期间漏掉的通知。
+- 会话列表操作：搜索框做客户端过滤；重命名调用 `thread/name/set`；分叉调用 `thread/fork` 并切到新线程；归档调用 `thread/archive`；删除需确认后调用 `thread/delete`。
+- **移动端布局**：≤760px 时 `data-mobile-pane` 控制单列切换——初始 `list` 只显示整屏会话列表；`startNew()` / `openThread()` 切到 `chat` 并隐藏列表；顶部返回按钮切回 `list`；在列表页有待处理请求时显示提示按钮可切回对话。不依靠 JS 判断视口，纯 CSS 切换，桌面端始终双列。输入区控件允许换行，新对话工作目录独占一行；`@media (hover: hover)` 限定悬停样式；`@media (pointer: coarse)` 与移动端规则把文本输入字号提升到 16px，侧栏/返回/发送/审批按钮最小高度放大到 40-44px，输入框控件高度 40px。
 
 ### CLI 工具
 - `codex_exec`：`codex -a never exec [resume <sessionId>] --remote <appServerUrl> --json --skip-git-repo-check [--model <model>]`，prompt 永远经 stdin 传入（不拼到命令行）。
@@ -78,14 +92,15 @@ DSH Host（web profile 内的插件宿主半部）
 ## 边界与已知限制
 
 - **代理**：插件不配置、不检查、不代理网络；安全性依赖 Codex 服务端/CLI 读 `~/.codex/.env` 并使用 workbench 网关。改插件配置无法改变出口；要改出口只能改 Codex 配置。
-- **审批**：仅实现命令执行 / 文件改动询问；`item/permissions/requestApproval`、`item/tool/requestUserInput`、MCP elicitation 等会被回绝并提示去 CLI，可能导致需要这些交互的 Codex 回合失败（非交互 tool 路径同样会拒绝审批）。
+- **剩余的服务端请求**：MCP elicitation（`mcpServer/elicitation/request`）、客户端动态工具调用（`item/tool/call`）、账号令牌刷新/证明生成等暂无专用网页表单，会显示通用请求卡片并允许拒绝或到 CLI 处理；需要这些能力的回合在网页中可能被拒绝。
 - **历史加载**：`thread/read includeTurns` 在 0.180.0 会触发 `deprecationNotice`（提示改用分页接口）；目前继续使用，后续 Codex 版本若移除需切到 `thread/turns/list` + `thread/items/list`。
-- **线程列表分组**：仅按最近活跃时间分「今天/昨天/最近 7 天/更早」；没有服务端搜索框（搜索走 `codex_threads` 工具或 `thread/list searchTerm`）。
-- **单连接**：宿主到 app-server 只有一条 WebSocket，多个浏览器标签共享；所有标签都会收到 SSE 广播，审批由最先点击的标签应答，其余标签收到 resolved 后移除。
-- **Windows 沙箱命令执行**：Codex app-server 常驻在 S4U 非交互会话时，其沙箱命令 runner 可能需要多次重试才成功（实测一次命令前两次报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，之后成功）；这属于 Codex/沙箱环境行为，不是插件的渲染问题。
+- **线程列表**：一次加载最近 100 个线程，搜索为已加载列表的客户端过滤；服务端 `thread/list searchTerm` 尚未接入。
+- **单连接**：宿主到 app-server 只有一条 WebSocket，多个浏览器标签共享；所有标签都会收到 SSE 广播，审批由最先点击的标签应答，其余标签收到 resolved 后移除。SSE 中的服务器请求不区分目标线程，所有页面都会显示待处理卡片。
+- **Windows 沙箱命令执行**：Codex app-server 常驻在 S4U 非交互会话时，其沙箱命令 runner 可能需要多次重试才成功（实测一次命令前两次报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，之后成功）；这属于 Codex/沙箱环境行为，不是插件的渲染问题。`完全访问` 模式可绕开沙箱 runner，但也意味着完全信任模型。
+- **移动端边界**：≤390px 视口按单列布局验收；更窄屏幕未单独优化；IME 组合输入、Android 返回键等未专门处理。
 
 ## 验证锚点
 
-- `node scripts/build.mjs`：tsc 编译 Host → `lib-tmp/`，包裹 Client 为 `window.__ModuleLoader__.load({ id, factory })`，两侧 gate 通过后原子换入 `lib/`。
-- `node --test test-*.mjs`：9 项纯逻辑单测（CLI 参数与 JSONL 解析、假 CLI 子进程调用、工具注册与摘要、桥接握手/请求/通知/服务端请求应答/断线）。
-- 临时 profile `codex-dev`（`dsh --profile codex-dev --from-default-profile web --port 3099 --no-open`）+ 调试浏览器实测页面与交互；正式安装见 README。
+- `node scripts/build.mjs`：tsc 编译 Host → `lib-tmp/`，包裹 Client 为 `window.__ModuleLoader__.load({ id, factory })`，两侧 gate 通过后原子换入 `lib/`；client gate 显式放行 `@deepseek-ai/dsh-client-ui-primitives`。
+- `node --test test-*.mjs`：9 项纯逻辑单测（CLI 参数与 JSONL 解析、假 CLI 子进程调用、工具注册与摘要、桥接握手（含 experimentalApi 能力）/请求/通知/权限审批应答/断线）。
+- 临时 profile `codex-dev`（`dsh --profile codex-dev --from-default-profile web --port 3099 --no-open`）+ 调试浏览器实测了真实 Codex 服务端的权限模式、计划模式提问表单、命令审批、重命名/分叉/删除与移动端 390×844 布局；另用假 app-server 验证了权限请求卡片与 `scope:'session'` 授予应答。正式安装见 README。
