@@ -110,6 +110,8 @@ const CSS = `
 .cdx-msg-pending { opacity:.72; }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
+.cdx-msg-actions { display:flex; align-items:center; gap:6px; margin-top:4px; }
+.cdx-msg-fork.cdx-msg-fork { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-turn-note { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-terminal-wrap { margin-top:8px; min-width:0; }
@@ -204,6 +206,7 @@ const CSS = `
   .cdx-icon-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-msg-fork.cdx-msg-fork:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
   .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
 }
@@ -243,6 +246,7 @@ const CSS = `
   .cdx-msg-user { margin-top:6px; }
   .cdx-bubble { max-width:88%; }
   .cdx-msg-assistant { margin-top:14px; line-height:23px; }
+  .cdx-msg-fork.cdx-msg-fork { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
   .cdx-tool-card { padding:2px 8px; }
   .cdx-tool-sub { max-width:100%; }
   .cdx-composer-wrap { padding:0 6px max(6px, env(safe-area-inset-bottom)); }
@@ -370,6 +374,7 @@ function threadSummary(raw) {
     createdAt: thread.createdAt ?? null,
     updatedAt: thread.updatedAt ?? null,
     status: status ? status.type || null : null,
+    ephemeral: thread.ephemeral === true,
   }
 }
 
@@ -614,6 +619,19 @@ function joinTextParts(value) {
   }).filter((t) => t !== '').join('\n')
 }
 
+function finalAgentMessageOfTurn(turn) {
+  const items = turn && Array.isArray(turn.items) ? turn.items : []
+  let fallback = null
+  let final = null
+  for (const item of items) {
+    if (!item || item.type !== 'agentMessage') continue
+    if (typeof item.text !== 'string' || item.text.trim() === '') continue
+    fallback = item
+    if (item.phase === 'final_answer') final = item
+  }
+  return final || fallback
+}
+
 function badgeForStatus(status) {
   if (status === 'completed') return ['完成', 'success']
   if (status === 'failed' || status === 'declined' || status === 'systemError') return ['失败', 'danger']
@@ -831,7 +849,8 @@ function renderItem(item, key, ctx) {
     }
     case 'agentMessage':
       return h('div', { className: 'cdx-msg-assistant', key },
-        h(P.MarkdownText, { text: typeof item.text === 'string' ? item.text : '', streaming, labels: MARKDOWN_LABELS }))
+        h(P.MarkdownText, { text: typeof item.text === 'string' ? item.text : '', streaming, labels: MARKDOWN_LABELS }),
+        ctx && ctx.actions ? ctx.actions : null)
     case 'reasoning':
       return h(ReasoningItem, { key, item, running: streaming })
     case 'commandExecution':
@@ -1393,6 +1412,8 @@ function CodexPage() {
   const [renameOpen, setRenameOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [threadActionBusy, setThreadActionBusy] = useState(false)
+  const [forkingResponse, setForkingResponse] = useState(null)
+  const forkingResponseRef = useRef(null)
   const draftRef = useRef('')
   const newCwdRef = useRef('')
   const scrollRef = useRef(null)
@@ -1927,7 +1948,7 @@ function CodexPage() {
   const stopTurn = async () => {
     const threadId = selectedIdRef.current
     const turnId = activeTurn && activeTurn.id
-    if (!threadId || !turnId) return
+    if (!threadId || !turnId || forkingResponseRef.current !== null) return
     try {
       await rpc('turn/interrupt', { threadId, turnId })
     } catch (error) {
@@ -1942,7 +1963,7 @@ function CodexPage() {
 
   const handleSend = async () => {
     const text = draft.trim()
-    if (text === '' || busy) return
+    if (text === '' || busy || forkingResponse !== null || forkingResponseRef.current !== null) return
     if (!statusRef.current || !statusRef.current.connected) {
       setAlert(statusRef.current && statusRef.current.url ? 'Codex 服务端尚未连接，无法发送。' : '未配置 Codex 服务地址（appServerUrl）。')
       return
@@ -2145,7 +2166,7 @@ function CodexPage() {
 
   const renameThread = async (name) => {
     const id = selectedIdRef.current
-    if (!id) return
+    if (!id || threadActionBusy) return
     setThreadActionBusy(true)
     try {
       await rpc('thread/name/set', { threadId: id, name })
@@ -2182,6 +2203,51 @@ function CodexPage() {
     }
   }
 
+  const forkFromResponse = async (thread, turn) => {
+    const sourceThreadId = selectedIdRef.current
+    if (!sourceThreadId || !thread || thread.id !== sourceThreadId || thread.ephemeral === true) return
+    if (!turn || typeof turn.id !== 'string' || turn.status === 'inProgress') return
+    if (busy || threadActionBusy || forkingResponseRef.current !== null) return
+    if (!statusRef.current || !statusRef.current.connected) {
+      setAlert('Codex 服务端尚未连接，无法分叉对话。')
+      return
+    }
+    const itemKey = `${thread.id}:${turn.id}`
+    forkingResponseRef.current = itemKey
+    setForkingResponse(itemKey)
+    setThreadActionBusy(true)
+    setAlert('')
+    try {
+      const result = await rpc('thread/fork', {
+        threadId: sourceThreadId,
+        lastTurnId: turn.id,
+        deferGoalContinuation: true,
+      })
+      const forked = result && result.thread
+      if (!forked || typeof forked.id !== 'string' || forked.id === sourceThreadId) {
+        throw new Error('Codex 服务端没有返回新的分叉线程。')
+      }
+      setThreads((prev) => [threadSummary(forked), ...prev.filter((t) => t.id !== forked.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      void loadThreads()
+      if (selectedIdRef.current !== sourceThreadId) return
+      selectedIdRef.current = forked.id
+      setSelectedId(forked.id)
+      setActiveThread(normalizeThread(forked))
+      applyThreadResult(result)
+      updatePendingSteers((prev) => prev.filter((p) => p.threadId !== forked.id))
+      setPane('chat')
+      forceScrollRef.current = true
+    } catch (error) {
+      if (selectedIdRef.current === sourceThreadId) {
+        setAlert(`从回复分叉失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    } finally {
+      forkingResponseRef.current = null
+      setForkingResponse(null)
+      setThreadActionBusy(false)
+    }
+  }
+
   const archiveThread = async () => {
     const id = selectedIdRef.current
     if (!id || threadActionBusy) return
@@ -2198,7 +2264,7 @@ function CodexPage() {
 
   const deleteThread = async () => {
     const id = selectedIdRef.current
-    if (!id) return
+    if (!id || threadActionBusy) return
     setThreadActionBusy(true)
     try {
       await rpc('thread/delete', { threadId: id })
@@ -2322,6 +2388,33 @@ function CodexPage() {
     return found && typeof found.displayName === 'string' && found.displayName !== '' ? found.displayName : displayModel
   })()
 
+  const renderForkActions = (thread, turn) => {
+    const itemKey = `${thread.id}:${turn.id}`
+    const forking = forkingResponse === itemKey
+    const connected = Boolean(status && status.connected)
+    const locked = forkingResponse !== null || threadActionBusy || busy
+    const title = forking
+      ? '正在从这条回复创建新对话…'
+      : (forkingResponse !== null || threadActionBusy)
+        ? '正在处理会话操作…'
+        : busy
+          ? '请等待当前发送完成…'
+          : !connected
+            ? 'Codex 服务端尚未连接'
+            : '以该回合为结尾创建新对话（之后的回合不会带入）'
+    return h('div', { className: 'cdx-msg-actions' },
+      h(P.Button, {
+        variant: 'ghost', size: 'sm',
+        className: 'cdx-msg-fork',
+        'aria-label': forking ? '分叉中：正在从这条回复创建新对话' : '从此回复分叉',
+        'aria-busy': forking,
+        title,
+        disabled: locked || !connected,
+        icon: h(P.IconBranchOutlineRegular, { size: 14 }),
+        onClick: () => { void forkFromResponse(thread, turn) },
+      }, forking ? '分叉中…' : '从此回复分叉'))
+  }
+
   const renderItems = (thread) => {
     const turns = Array.isArray(thread.turns) ? thread.turns : []
     const nodes = []
@@ -2329,10 +2422,12 @@ function CodexPage() {
       const items = Array.isArray(turn.items) ? turn.items : []
       const isLastTurn = turn === turns[turns.length - 1]
       const running = turn.status === 'inProgress'
+      const finalAgent = !running && thread.ephemeral !== true ? finalAgentMessageOfTurn(turn) : null
       for (let i = 0; i < items.length; i++) {
         const item = items[i]
         const streaming = running && isLastTurn && i === items.length - 1
-        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming })
+        const actions = finalAgent && item === finalAgent ? renderForkActions(thread, turn) : null
+        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions })
         if (node) nodes.push(node)
       }
       for (const pendingSteer of pendingSteers) {
@@ -2539,16 +2634,17 @@ function CodexPage() {
                 turnRunning && draft.trim() === ''
                   ? h(P.Button, {
                     variant: 'primary', size: 'md', className: 'cdx-send stop',
-                    'aria-label': '停止这一回合', title: busy ? '正在发送追加指令…' : '停止这一回合',
-                    disabled: busy,
+                    'aria-label': forkingResponse !== null ? '正在分叉对话' : busy ? '正在发送追加指令' : '停止这一回合',
+                    title: forkingResponse !== null ? '正在分叉对话…' : busy ? '正在发送追加指令…' : '停止这一回合',
+                    disabled: busy || forkingResponse !== null,
                     icon: h(P.IconStopFillRegular, { size: 14 }),
                     onClick: () => { void stopTurn() },
                   })
                   : h(P.Button, {
                     variant: 'primary', size: 'md', className: 'cdx-send',
-                    'aria-label': turnRunning ? '追加指令' : '发送',
-                    title: turnRunning ? '追加到正在运行的回合（不中断任务）' : '发送',
-                    disabled: busy || draft.trim() === '' || !(status && status.connected),
+                    'aria-label': forkingResponse !== null ? '正在分叉对话' : turnRunning ? '追加指令' : '发送',
+                    title: forkingResponse !== null ? '正在分叉对话…' : turnRunning ? '追加到正在运行的回合（不中断任务）' : '发送',
+                    disabled: busy || forkingResponse !== null || draft.trim() === '' || !(status && status.connected),
                     icon: h(P.IconSendOutlineRegular, { size: 18 }),
                     onClick: () => { void handleSend() },
                   })))),
