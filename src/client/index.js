@@ -121,6 +121,9 @@ const CSS = `
 .cdx-msg-pending { opacity:.72; }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
+.cdx-markdown { min-width:0; }
+.cdx-markdown img[data-cdx-image-link] { cursor:pointer; }
+.cdx-markdown img[data-cdx-image-link]:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:2px; border-radius:4px; }
 .cdx-msg-actions { display:flex; align-items:center; gap:2px; margin-top:4px; }
 .cdx-msg-action.cdx-msg-action { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -415,6 +418,100 @@ function saveChatPrefs(prefs) {
 function isToolActivityItem(item) {
   if (!item || typeof item !== 'object') return false
   return !(typeof item.type === 'string' && NON_TOOL_ACTIVITY_TYPES.has(item.type))
+}
+
+function normalizeLocalMarkdownPath(value) {
+  let candidate = typeof value === 'string' ? value.trim() : ''
+  if (candidate === '') return null
+  const cut = candidate.search(/[?#]/)
+  if (cut >= 0) candidate = candidate.slice(0, cut)
+  if (candidate === '') return null
+  try {
+    candidate = decodeURIComponent(candidate.replace(/%(?![0-9a-fA-F]{2})/g, '%25'))
+  } catch {
+    return null
+  }
+  if (candidate === '' || /[\u0000-\u001f\u007f]/.test(candidate)) return null
+  if (/^[/\\]{2}/.test(candidate)) return null
+  if (/^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('/')) return candidate
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(candidate)) return null
+  return candidate
+}
+
+function resolveMarkdownLocalPath(value, cwd, alreadyDecoded = false) {
+  let candidate
+  if (alreadyDecoded) {
+    candidate = typeof value === 'string' ? value : ''
+    if (candidate === '' || /[\u0000-\u001f\u007f]/.test(candidate)) return null
+    if (/^[/\\]{2}/.test(candidate)) return null
+    if (/^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('/')) return candidate
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(candidate)) return null
+  } else {
+    candidate = normalizeLocalMarkdownPath(value)
+    if (candidate === null) return null
+    if (/^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('/')) return candidate
+  }
+  const base = typeof cwd === 'string' ? cwd.trim() : ''
+  if (base === '') return null
+  const windowsBase = /^[A-Za-z]:[\\/]/.test(base)
+  if (!windowsBase && !base.startsWith('/')) return null
+  const sep = windowsBase && !base.includes('/') ? '\\' : '/'
+  const splitter = windowsBase ? /[\\/]+/ : /\//
+  const trimTrailing = windowsBase ? /[\\/]+$/ : /\/+$/
+  const rest = windowsBase ? candidate.replace(/^\.?[\\/]+/, '') : candidate.replace(/^(?:\.\/)+/, '')
+  if (rest === '') return null
+  const stack = []
+  for (const part of base.replace(trimTrailing, '').split(splitter)) {
+    if (part !== '') stack.push(part)
+  }
+  const prefix = windowsBase ? stack.shift() : ''
+  for (const part of rest.split(splitter)) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (stack.length > 0) stack.pop()
+      continue
+    }
+    stack.push(part)
+  }
+  if (windowsBase) return `${prefix}${sep}${stack.join(sep)}`
+  return `/${stack.join('/')}`
+}
+
+function localFileMediaUrl(path) {
+  if (typeof path !== 'string' || path === '' || /[\u0000-\u001f\u007f]/.test(path)) return undefined
+  if (typeof document === 'undefined' || typeof document.baseURI !== 'string' || document.baseURI === '') return undefined
+  const base = document.baseURI
+  if (!/^https?:/i.test(base) && !base.startsWith('dsh-app://app/')) return undefined
+  try {
+    return new URL(`api/file?path=${encodeURIComponent(path)}`, base).href
+  } catch {
+    return undefined
+  }
+}
+
+function isSameOriginMediaUrl(value, base) {
+  if (typeof value !== 'string' || typeof base !== 'string' || base === '') return false
+  const candidateValue = value.trim()
+  if (candidateValue === '' || candidateValue.startsWith('#')) return false
+  try {
+    const baseUrl = new URL(base)
+    const candidate = new URL(candidateValue, baseUrl)
+    if (baseUrl.protocol === 'http:' || baseUrl.protocol === 'https:') {
+      return (candidate.protocol === 'http:' || candidate.protocol === 'https:') && candidate.origin === baseUrl.origin
+    }
+    if (baseUrl.protocol === 'dsh-app:' && baseUrl.host === 'app') {
+      return candidate.protocol === 'dsh-app:' && candidate.host === 'app' && candidate.username === '' && candidate.password === ''
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function openMediaInNewWindow(url) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.open === 'function') window.open(url, '_blank', 'noopener,noreferrer')
+  } catch { /* 浏览器阻止弹窗时保持当前页面不变 */ }
 }
 
 const COPY_ERROR_PREFIX = '复制回复失败：'
@@ -794,7 +891,118 @@ function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, ch
     }, open ? h('div', { className: 'cdx-tool-body' }, children) : undefined))
 }
 
-function ReasoningItem({ item, running }) {
+function MarkdownContent({ text, streaming = false, variant, cwd }) {
+  const containerRef = useRef(null)
+  const pathImages = useMemo(() => ({
+    resolve: (value) => {
+      const path = resolveMarkdownLocalPath(value, cwd)
+      return path === null ? undefined : localFileMediaUrl(path)
+    },
+  }), [cwd])
+  const openFile = useCallback((path) => {
+    const resolved = resolveMarkdownLocalPath(path, cwd, true)
+    const url = resolved === null ? undefined : localFileMediaUrl(resolved)
+    if (url) openMediaInNewWindow(url)
+  }, [cwd])
+
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root) return undefined
+    const syncImages = () => {
+      if (typeof document === 'undefined') return
+      const base = document.baseURI
+      for (const img of root.querySelectorAll('img')) {
+        const src = img.getAttribute('src')
+        const eligible = !img.closest('a, button') && src !== null && isSameOriginMediaUrl(src, base)
+        if (!eligible) {
+          if (img.hasAttribute('data-cdx-image-link')) {
+            img.removeAttribute('data-cdx-image-link')
+            img.removeAttribute('tabindex')
+            img.removeAttribute('role')
+            img.removeAttribute('aria-label')
+            img.removeAttribute('title')
+          }
+          continue
+        }
+        const alt = (img.getAttribute('alt') || '').trim()
+        img.setAttribute('data-cdx-image-link', '')
+        img.setAttribute('tabindex', '0')
+        img.setAttribute('role', 'link')
+        img.setAttribute('title', '在新窗口打开图片')
+        img.setAttribute('aria-label', alt !== '' ? `${alt}（在新窗口打开）` : '在新窗口打开图片')
+      }
+    }
+    const dispatchMediaLayout = () => {
+      if (root.isConnected && typeof CustomEvent === 'function') {
+        root.dispatchEvent(new CustomEvent('cdx-media-load', { bubbles: true }))
+      }
+    }
+    const notifyMediaLayout = (defer) => {
+      if (!defer || typeof requestAnimationFrame !== 'function') {
+        dispatchMediaLayout()
+        return
+      }
+      requestAnimationFrame(dispatchMediaLayout)
+    }
+    syncImages()
+    const onMediaLoad = () => notifyMediaLayout(false)
+    const onMediaError = () => notifyMediaLayout(true)
+    root.addEventListener('load', onMediaLoad, true)
+    root.addEventListener('error', onMediaError, true)
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(syncImages) : null
+    if (observer) observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'alt'] })
+    return () => {
+      if (observer) observer.disconnect()
+      root.removeEventListener('load', onMediaLoad, true)
+      root.removeEventListener('error', onMediaError, true)
+    }
+  }, [])
+
+  const activateImage = (img) => {
+    if (!img || img.closest('a, button')) return false
+    const src = img.getAttribute('src')
+    if (typeof document === 'undefined' || !isSameOriginMediaUrl(src, document.baseURI)) return false
+    openMediaInNewWindow(new URL(src, document.baseURI).href)
+    return true
+  }
+
+  const activateFromPointer = (event) => {
+    if (event.defaultPrevented) return
+    const target = event.target
+    if (!target || typeof target.closest !== 'function') return
+    const img = target.closest('img[data-cdx-image-link]')
+    if (!img || !containerRef.current || !containerRef.current.contains(img)) return
+    if (activateImage(img)) event.preventDefault()
+  }
+
+  const handleClick = (event) => {
+    if (event.button !== 0) return
+    activateFromPointer(event)
+  }
+
+  const handleAuxClick = (event) => {
+    if (event.button !== 1) return
+    activateFromPointer(event)
+  }
+
+  const handleKeyDown = (event) => {
+    if (event.key !== 'Enter' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const target = event.target
+    if (!target || target.tagName !== 'IMG' || !target.hasAttribute('data-cdx-image-link')) return
+    if (activateImage(target)) event.preventDefault()
+  }
+
+  return h(P.MarkdownDelegateProvider, { openFile },
+    h('div', {
+      ref: containerRef,
+      className: 'cdx-markdown',
+      onClick: handleClick,
+      onAuxClick: handleAuxClick,
+      onKeyDown: handleKeyDown,
+    }, h(P.MarkdownText, { text: text || '', streaming, variant, labels: MARKDOWN_LABELS, pathImages })))
+}
+
+function ReasoningItem({ item, running, cwd }) {
   const [open, setOpen] = useState(false)
   const summaryFinal = joinTextParts(item.summary)
   const contentFinal = joinTextParts(item.content)
@@ -820,7 +1028,7 @@ function ReasoningItem({ item, running }) {
         : undefined,
     }, open
       ? h('div', { className: 'cdx-reasoning-text' },
-        text !== '' ? h(P.MarkdownText, { text, variant: 'compact', labels: MARKDOWN_LABELS }) : null)
+        text !== '' ? h(MarkdownContent, { text, variant: 'compact', cwd }) : null)
       : undefined))
 }
 
@@ -965,7 +1173,7 @@ function WebSearchItem({ item }) {
       : h('div', { className: 'cdx-tool-note' }, '没有搜索结果'))
 }
 
-function PlanItem({ item }) {
+function PlanItem({ item, cwd }) {
   return h(DisclosureCard, {
     icon: h(P.IconPlanOutlineRegular, { size: 16 }),
     title: '计划',
@@ -973,7 +1181,7 @@ function PlanItem({ item }) {
     defaultOpen: true,
   },
     typeof item.text === 'string' && item.text !== ''
-      ? h(P.MarkdownText, { text: item.text, variant: 'compact', labels: MARKDOWN_LABELS })
+      ? h(MarkdownContent, { text: item.text, variant: 'compact', cwd })
       : null)
 }
 
@@ -988,10 +1196,10 @@ function renderItem(item, key, ctx) {
     }
     case 'agentMessage':
       return h('div', { className: 'cdx-msg-assistant', key },
-        h(P.MarkdownText, { text: typeof item.text === 'string' ? item.text : '', streaming, labels: MARKDOWN_LABELS }),
+        h(MarkdownContent, { text: typeof item.text === 'string' ? item.text : '', streaming, cwd: ctx && ctx.cwd }),
         ctx && ctx.actions ? ctx.actions : null)
     case 'reasoning':
-      return h(ReasoningItem, { key, item, running: streaming })
+      return h(ReasoningItem, { key, item, running: streaming, cwd: ctx && ctx.cwd })
     case 'commandExecution':
       return h(CommandExecutionItem, { key, item })
     case 'fileChange':
@@ -1002,7 +1210,7 @@ function renderItem(item, key, ctx) {
     case 'webSearch':
       return h(WebSearchItem, { key, item })
     case 'plan':
-      return h(PlanItem, { key, item })
+      return h(PlanItem, { key, item, cwd: ctx && ctx.cwd })
     case 'contextCompaction':
       return h('div', { className: 'cdx-turn-note', key }, '上下文已压缩')
     case 'enteredReviewMode':
@@ -2922,6 +3130,24 @@ function CodexPage() {
     }
   }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed])
 
+  // Markdown 内图片异步加载/失败会改变消息高度；仅在跟随底部时重新贴底，向上阅读时不抢位置。
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return undefined
+    const handleMediaLayout = () => {
+      if (el.clientHeight === 0 || el.scrollHeight === 0) return
+      if (forceScrollRef.current || followPresentRef.current) {
+        el.scrollTop = el.scrollHeight
+        forceScrollRef.current = false
+        followPresentRef.current = true
+        lastScrollTopRef.current = el.scrollTop
+        setShowJumpToBottom(false)
+      }
+    }
+    el.addEventListener('cdx-media-load', handleMediaLayout)
+    return () => el.removeEventListener('cdx-media-load', handleMediaLayout)
+  }, [])
+
   const handleScroll = (event) => {
     const el = event.currentTarget
     if (el.clientHeight === 0 || el.scrollHeight === 0) return
@@ -3123,7 +3349,7 @@ function CodexPage() {
         visibleItemCount += 1
         const streaming = running && isLastTurn && i === items.length - 1
         const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
-        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions })
+        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '' })
         if (node) nodes.push(node)
       }
       for (const pendingSteer of pendingSteers) {
