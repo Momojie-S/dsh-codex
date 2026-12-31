@@ -80,6 +80,8 @@ const CSS = `
 .cdx-thread-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
+.cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-thread-pin { display:inline-flex; align-items:center; flex:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
 .cdx-side-foot { flex:none; padding:10px 16px 12px; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -324,6 +326,28 @@ async function postRespond(body) {
     const message = json && typeof json.error === 'string' ? json.error : `HTTP ${response.status}`
     throw new Error(message)
   }
+}
+
+const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
+
+function loadPinnedThreadIds() {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(PINNED_THREADS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed)
+      ? Array.from(new Set(parsed.filter((id) => typeof id === 'string' && id !== ''))).slice(-200)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function savePinnedThreadIds(ids) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(PINNED_THREADS_STORAGE_KEY, JSON.stringify(ids))
+  } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
 }
 
 function isAbsoluteCwd(value) {
@@ -1375,9 +1399,10 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin, pinned, busy }) {
   const [open, setOpen] = useState(false)
   const items = [
+    { id: 'pin', label: pinned ? '取消置顶' : '置顶对话', icon: h('span', { className: 'cdx-menu-icon' }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 16 })) },
     { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
@@ -1399,7 +1424,8 @@ function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, busy }) {
     items,
     onSelect: (id) => {
       setOpen(false)
-      if (id === 'rename') onRename()
+      if (id === 'pin') onTogglePin()
+      else if (id === 'rename') onRename()
       else if (id === 'fork') onFork()
       else if (id === 'archive') onArchive()
       else if (id === 'delete') onDelete()
@@ -1424,6 +1450,7 @@ function CodexPage() {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
+  const [pinnedIds, setPinnedIds] = useState(loadPinnedThreadIds)
   const [models, setModels] = useState([])
   const modelsRef = useRef([])
   const [profiles, setProfiles] = useState([])
@@ -1496,6 +1523,14 @@ function CodexPage() {
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
+  useEffect(() => { savePinnedThreadIds(pinnedIds) }, [pinnedIds])
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadPinnedThreadIds())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const applyThreadResult = useCallback((result) => {
     const rec = asRecord(result)
@@ -1766,6 +1801,7 @@ function CodexPage() {
       case 'thread/deleted': {
         const id = params.threadId
         setThreads((prev) => prev.filter((t) => t.id !== id))
+        setPinnedIds((prev) => prev.filter((x) => x !== id))
         updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
         if (id === activeId) {
           selectedIdRef.current = null
@@ -2224,8 +2260,14 @@ function CodexPage() {
   }
 
   // thread actions
+  const togglePinned = (id) => {
+    if (typeof id !== 'string' || id === '') return
+    setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-200)))
+  }
+
   const removeActiveThreadLocally = (id) => {
     setThreads((prev) => prev.filter((t) => t.id !== id))
+    setPinnedIds((prev) => prev.filter((x) => x !== id))
     updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
     if (selectedIdRef.current === id) {
       selectedIdRef.current = null
@@ -2580,7 +2622,15 @@ function CodexPage() {
   const cwdDisplay = activeThread
     ? (typeof activeThread.cwd === 'string' && activeThread.cwd !== '' ? activeThread.cwd : '')
     : (newCwd || (status && status.config && status.config.defaultCwd) || '')
-  const groups = groupThreads(filteredThreads)
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
+  const pinnedThreads = useMemo(
+    () => filteredThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
+    [filteredThreads, pinnedSet])
+  const normalThreads = useMemo(() => filteredThreads.filter((t) => !pinnedSet.has(t.id)), [filteredThreads, pinnedSet])
+  const groups = [
+    ...(pinnedThreads.length > 0 ? [{ label: '置顶', items: pinnedThreads }] : []),
+    ...groupThreads(normalThreads),
+  ]
   const canFork = Boolean(selectedId && activeThread)
 
   return h('div', { className: 'cdx-root', 'data-mobile-pane': pane },
@@ -2633,6 +2683,7 @@ function CodexPage() {
             h('span', { className: 'cdx-thread-main' },
               h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
               h('span', { className: 'cdx-thread-meta' },
+                pinnedSet.has(thread.id) ? h('span', { className: 'cdx-thread-pin', role: 'img', title: '已置顶', 'aria-label': '已置顶' }, h(P.IconPinFillRegular, { size: 11 })) : null,
                 thread.model ? h('span', null, thread.model) : null,
                 thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
             h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt))))))),
@@ -2655,6 +2706,8 @@ function CodexPage() {
             h('span', { className: 'cdx-conn', title: connectionText(status) }, h(StatusDot, { status }), h('span', { className: 'cdx-conn-label' }, status && status.connected ? '已连接' : (status && status.state === 'connecting' ? '连接中' : '未连接'))),
             selectedId && activeThread ? h(ThreadActionsMenu, {
               busy: threadActionBusy,
+              pinned: pinnedSet.has(selectedId),
+              onTogglePin: () => togglePinned(selectedIdRef.current),
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
               onArchive: () => { void archiveThread() },
