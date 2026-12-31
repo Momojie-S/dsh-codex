@@ -329,11 +329,13 @@ async function postRespond(body) {
 }
 
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
+const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
+const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
 
-function loadPinnedThreadIds() {
+function loadStoredIdList(key) {
   try {
     if (typeof localStorage === 'undefined') return []
-    const raw = localStorage.getItem(PINNED_THREADS_STORAGE_KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed)
@@ -344,10 +346,15 @@ function loadPinnedThreadIds() {
   }
 }
 
-function savePinnedThreadIds(ids) {
+function saveStoredIdList(key, ids) {
   try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(PINNED_THREADS_STORAGE_KEY, JSON.stringify(ids))
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(ids))
   } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
+}
+
+function isToolActivityItem(item) {
+  if (!item || typeof item !== 'object') return false
+  return !(typeof item.type === 'string' && NON_TOOL_ACTIVITY_TYPES.has(item.type))
 }
 
 function isAbsoluteCwd(value) {
@@ -1399,10 +1406,11 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin, pinned, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const items = [
     { id: 'pin', label: pinned ? '取消置顶' : '置顶对话', icon: h('span', { className: 'cdx-menu-icon' }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 16 })) },
+    { id: 'toolActivity', label: hideToolActivity ? '显示工具活动' : '隐藏工具活动', icon: h('span', { className: 'cdx-menu-icon' }, h(hideToolActivity ? P.IconEyeOutlineRegular : P.IconEyeOffOutlineRegular, { size: 16 })) },
     { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
@@ -1425,6 +1433,7 @@ function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin,
     onSelect: (id) => {
       setOpen(false)
       if (id === 'pin') onTogglePin()
+      else if (id === 'toolActivity') onToggleToolActivity()
       else if (id === 'rename') onRename()
       else if (id === 'fork') onFork()
       else if (id === 'archive') onArchive()
@@ -1450,7 +1459,8 @@ function CodexPage() {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
-  const [pinnedIds, setPinnedIds] = useState(loadPinnedThreadIds)
+  const [pinnedIds, setPinnedIds] = useState(() => loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
+  const [hiddenToolActivityIds, setHiddenToolActivityIds] = useState(() => loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
   const [models, setModels] = useState([])
   const modelsRef = useRef([])
   const [profiles, setProfiles] = useState([])
@@ -1523,10 +1533,12 @@ function CodexPage() {
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
-  useEffect(() => { savePinnedThreadIds(pinnedIds) }, [pinnedIds])
+  useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
+  useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
   useEffect(() => {
     const onStorage = (event) => {
-      if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadPinnedThreadIds())
+      if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
+      if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -1802,6 +1814,7 @@ function CodexPage() {
         const id = params.threadId
         setThreads((prev) => prev.filter((t) => t.id !== id))
         setPinnedIds((prev) => prev.filter((x) => x !== id))
+        setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
         updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
         if (id === activeId) {
           selectedIdRef.current = null
@@ -2265,9 +2278,15 @@ function CodexPage() {
     setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-200)))
   }
 
+  const toggleToolActivity = (id) => {
+    if (typeof id !== 'string' || id === '') return
+    setHiddenToolActivityIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-200)))
+  }
+
   const removeActiveThreadLocally = (id) => {
     setThreads((prev) => prev.filter((t) => t.id !== id))
     setPinnedIds((prev) => prev.filter((x) => x !== id))
+    setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
     updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
     if (selectedIdRef.current === id) {
       selectedIdRef.current = null
@@ -2578,14 +2597,18 @@ function CodexPage() {
 
   const renderItems = (thread) => {
     const turns = Array.isArray(thread.turns) ? thread.turns : []
+    const hideToolActivity = hiddenToolActivitySet.has(thread.id)
     const nodes = []
     for (const turn of turns) {
       const items = Array.isArray(turn.items) ? turn.items : []
       const isLastTurn = turn === turns[turns.length - 1]
       const running = turn.status === 'inProgress'
       const finalAgent = !running && thread.ephemeral !== true ? finalAgentMessageOfTurn(turn) : null
+      let visibleItemCount = 0
       for (let i = 0; i < items.length; i++) {
         const item = items[i]
+        if (hideToolActivity && isToolActivityItem(item)) continue
+        visibleItemCount += 1
         const streaming = running && isLastTurn && i === items.length - 1
         const actions = finalAgent && item === finalAgent ? renderForkActions(thread, turn) : null
         const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions })
@@ -2599,7 +2622,7 @@ function CodexPage() {
       if (turn.error && typeof turn.error.message === 'string' && turn.error.message !== '') {
         nodes.push(h('div', { className: 'cdx-msg-error', key: `${turn.id}-err` }, turn.error.message))
       }
-      if (running && items.length === 0) {
+      if (running && visibleItemCount === 0) {
         nodes.push(h('div', { className: 'cdx-turn-note', key: `${turn.id}-wait` },
           h(P.StateDot, { state: 'ongoing', size: 14 }), 'Codex 正在思考…'))
       }
@@ -2623,6 +2646,7 @@ function CodexPage() {
     ? (typeof activeThread.cwd === 'string' && activeThread.cwd !== '' ? activeThread.cwd : '')
     : (newCwd || (status && status.config && status.config.defaultCwd) || '')
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
+  const hiddenToolActivitySet = useMemo(() => new Set(hiddenToolActivityIds), [hiddenToolActivityIds])
   const pinnedThreads = useMemo(
     () => filteredThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
     [filteredThreads, pinnedSet])
@@ -2707,7 +2731,9 @@ function CodexPage() {
             selectedId && activeThread ? h(ThreadActionsMenu, {
               busy: threadActionBusy,
               pinned: pinnedSet.has(selectedId),
+              hideToolActivity: hiddenToolActivitySet.has(selectedId),
               onTogglePin: () => togglePinned(selectedIdRef.current),
+              onToggleToolActivity: () => toggleToolActivity(selectedIdRef.current),
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
               onArchive: () => { void archiveThread() },
