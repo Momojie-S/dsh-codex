@@ -2741,11 +2741,20 @@ function CodexPage() {
     }
     return counts
   }, [pending])
+  const pendingThreads = useMemo(
+    () => filteredThreads
+      .filter((t) => pendingThreadCounts.has(t.id))
+      .sort((a, b) => (Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id))) || ((b.updatedAt || 0) - (a.updatedAt || 0))),
+    [filteredThreads, pendingThreadCounts, pinnedSet])
+  const nonPendingThreads = useMemo(
+    () => filteredThreads.filter((t) => !pendingThreadCounts.has(t.id)),
+    [filteredThreads, pendingThreadCounts])
   const pinnedThreads = useMemo(
-    () => filteredThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-    [filteredThreads, pinnedSet])
-  const normalThreads = useMemo(() => filteredThreads.filter((t) => !pinnedSet.has(t.id)), [filteredThreads, pinnedSet])
+    () => nonPendingThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
+    [nonPendingThreads, pinnedSet])
+  const normalThreads = useMemo(() => nonPendingThreads.filter((t) => !pinnedSet.has(t.id)), [nonPendingThreads, pinnedSet])
   const groups = [
+    ...(pendingThreads.length > 0 ? [{ label: '待处理', items: pendingThreads }] : []),
     ...(pinnedThreads.length > 0 ? [{ label: '置顶', items: pinnedThreads }] : []),
     ...groupThreads(normalThreads),
   ]
