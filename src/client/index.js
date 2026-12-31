@@ -358,6 +358,7 @@ async function postRespond(body) {
 
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
+const CHAT_PREFS_STORAGE_KEY = 'dsh-codex-chat-prefs-v1'
 const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
 const SEARCH_DEBOUNCE_MS = 250
@@ -381,6 +382,34 @@ function saveStoredIdList(key, ids) {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(ids))
   } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
+}
+
+function loadChatPrefs() {
+  try {
+    if (typeof localStorage === 'undefined') return { model: '', effort: '', mode: '' }
+    const raw = localStorage.getItem(CHAT_PREFS_STORAGE_KEY)
+    if (!raw) return { model: '', effort: '', mode: '' }
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { model: '', effort: '', mode: '' }
+    return {
+      model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+      effort: typeof parsed.effort === 'string' ? parsed.effort.trim() : '',
+      mode: typeof parsed.mode === 'string' ? parsed.mode.trim() : '',
+    }
+  } catch {
+    return { model: '', effort: '', mode: '' }
+  }
+}
+
+function saveChatPrefs(prefs) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(CHAT_PREFS_STORAGE_KEY, JSON.stringify({
+      model: typeof prefs.model === 'string' ? prefs.model.trim() : '',
+      effort: typeof prefs.effort === 'string' ? prefs.effort.trim() : '',
+      mode: typeof prefs.mode === 'string' ? prefs.mode.trim() : '',
+    }))
+  } catch { /* 浏览器禁用存储时只保留当前页面状态 */ }
 }
 
 function isToolActivityItem(item) {
@@ -1575,14 +1604,25 @@ function CodexPage() {
   const [listError, setListError] = useState('')
   const [draft, setDraft] = useState('')
   const [newCwd, setNewCwd] = useState('')
-  const [selectedModel, setSelectedModel] = useState('')
-  const selectedModelRef = useRef('')
-  const [selectedEffort, setSelectedEffort] = useState('')
-  const selectedEffortRef = useRef('')
-  const [modeId, setModeId] = useState(DEFAULT_MODE_ID)
-  const modeIdRef = useRef(DEFAULT_MODE_ID)
-  const [approvalPolicy, setApprovalPolicy] = useState(DEFAULT_APPROVAL_POLICY)
-  const approvalPolicyRef = useRef(DEFAULT_APPROVAL_POLICY)
+  const initialChatPrefsRef = useRef(null)
+  if (initialChatPrefsRef.current === null) initialChatPrefsRef.current = loadChatPrefs()
+  const initialChatPrefs = initialChatPrefsRef.current
+  const chatPrefsRef = useRef(initialChatPrefs)
+  const updateChatPrefs = useCallback((patch) => {
+    const next = { ...chatPrefsRef.current, ...patch }
+    chatPrefsRef.current = next
+    saveChatPrefs(next)
+  }, [])
+  const initialModeId = initialChatPrefs.mode || DEFAULT_MODE_ID
+  const initialApprovalPolicy = approvalPolicyForMode(initialModeId)
+  const [selectedModel, setSelectedModel] = useState(initialChatPrefs.model)
+  const selectedModelRef = useRef(initialChatPrefs.model)
+  const [selectedEffort, setSelectedEffort] = useState(initialChatPrefs.effort)
+  const selectedEffortRef = useRef(initialChatPrefs.effort)
+  const [modeId, setModeId] = useState(initialModeId)
+  const modeIdRef = useRef(initialModeId)
+  const [approvalPolicy, setApprovalPolicy] = useState(initialApprovalPolicy)
+  const approvalPolicyRef = useRef(initialApprovalPolicy)
   const [collabMode, setCollabMode] = useState('default')
   const collabModeRef = useRef('default')
   const [search, setSearch] = useState('')
@@ -1724,6 +1764,7 @@ function CodexPage() {
     const onStorage = (event) => {
       if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
       if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
+      if (event.key === CHAT_PREFS_STORAGE_KEY || event.key === null) chatPrefsRef.current = loadChatPrefs()
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -1774,6 +1815,22 @@ function CodexPage() {
 
   const defaultModelChoice = useCallback(() => {
     const list = Array.isArray(modelsRef.current) ? modelsRef.current : []
+    const prefs = chatPrefsRef.current
+    if (prefs.model !== '') {
+      const found = list.find((m) => m && m.id === prefs.model)
+      let effort = prefs.effort
+      if (found) {
+        const supported = Array.isArray(found.supportedReasoningEfforts) ? found.supportedReasoningEfforts : []
+        const ids = supported.map((e) => asRecord(e) && e.reasoningEffort).filter((v) => typeof v === 'string' && v !== '')
+        if (ids.length > 0 && !ids.includes(effort)) {
+          effort = typeof found.defaultReasoningEffort === 'string' && found.defaultReasoningEffort !== ''
+            ? found.defaultReasoningEffort
+            : (ids[0] || '')
+        }
+      }
+      if (effort !== prefs.effort) updateChatPrefs({ effort })
+      return { model: prefs.model, effort }
+    }
     const preferred = list.find((m) => m && m.isDefault) || list[0] || null
     if (preferred && typeof preferred.id === 'string') {
       return { model: preferred.id, effort: typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : '' }
@@ -1785,6 +1842,10 @@ function CodexPage() {
     const list = Array.isArray(profilesRef.current) ? profilesRef.current : []
     const allowed = list.filter((p) => p && typeof p.id === 'string' && p.allowed !== false)
     if (allowed.length > 0) {
+      const prefs = chatPrefsRef.current
+      if (prefs.mode !== '' && allowed.some((p) => p.id === prefs.mode)) {
+        return { mode: prefs.mode, approval: approvalPolicyForMode(prefs.mode) }
+      }
       const workspace = allowed.find((p) => p.id === DEFAULT_MODE_ID)
       const chosen = workspace || allowed.find((p) => p.id === ':workspace') || allowed.find((p) => p.id === ':read-only') || allowed[0]
       return { mode: chosen.id, approval: approvalPolicyForMode(chosen.id) }
@@ -1809,15 +1870,32 @@ function CodexPage() {
       const data = Array.isArray(value && value.data) ? value.data : []
       modelsRef.current = data
       setModels(data)
-      if (selectedModelRef.current === '' && data.length > 0) {
-        const preferred = data.find((m) => m && m.isDefault) || data[0]
-        if (preferred && typeof preferred.id === 'string') {
-          selectedModelRef.current = preferred.id
-          setSelectedModel(preferred.id)
-          const effort = typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : ''
-          if (effort !== '') {
-            selectedEffortRef.current = effort
-            setSelectedEffort(effort)
+      if (data.length > 0) {
+        const selected = selectedModelRef.current
+        if (selected === '') {
+          const preferred = data.find((m) => m && m.isDefault) || data[0]
+          if (preferred && typeof preferred.id === 'string') {
+            selectedModelRef.current = preferred.id
+            setSelectedModel(preferred.id)
+            const effort = typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : ''
+            if (effort !== '') {
+              selectedEffortRef.current = effort
+              setSelectedEffort(effort)
+            }
+          }
+        } else {
+          const found = data.find((m) => m && m.id === selected)
+          if (found && Array.isArray(found.supportedReasoningEfforts)) {
+            const ids = found.supportedReasoningEfforts.map((e) => asRecord(e) && e.reasoningEffort).filter((v) => typeof v === 'string' && v !== '')
+            const previousEffort = selectedEffortRef.current
+            if (ids.length > 0 && !ids.includes(previousEffort)) {
+              const nextEffort = typeof found.defaultReasoningEffort === 'string' && found.defaultReasoningEffort !== ''
+                ? found.defaultReasoningEffort
+                : (ids[0] || '')
+              selectedEffortRef.current = nextEffort
+              setSelectedEffort(nextEffort)
+              if (chatPrefsRef.current.model === selected && chatPrefsRef.current.effort === previousEffort) updateChatPrefs({ effort: nextEffort })
+            }
           }
         }
       }
@@ -1836,6 +1914,7 @@ function CodexPage() {
         const approval = approvalPolicyForMode(chosen.id)
         approvalPolicyRef.current = approval
         setApprovalPolicy(approval)
+        if (chatPrefsRef.current.mode !== '' && !allowed.some((p) => p.id === chatPrefsRef.current.mode)) updateChatPrefs({ mode: chosen.id })
       }
     }
     if (collabResult.status === 'fulfilled') {
@@ -2579,6 +2658,7 @@ function CodexPage() {
     const approval = approvalPolicyForMode(id)
     approvalPolicyRef.current = approval
     setApprovalPolicy(approval)
+    updateChatPrefs({ mode: id })
   }
 
   const handleModelChange = (id) => {
@@ -2595,11 +2675,13 @@ function CodexPage() {
     }
     selectedEffortRef.current = nextEffort
     setSelectedEffort(nextEffort)
+    updateChatPrefs({ model: id, effort: nextEffort })
   }
 
   const handleEffortChange = (id) => {
     selectedEffortRef.current = id
     setSelectedEffort(id)
+    updateChatPrefs({ effort: id })
   }
 
   const togglePlanMode = () => {
