@@ -331,6 +331,7 @@ async function postRespond(body) {
 
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
+const NEW_DRAFT_KEY = Symbol('new-draft')
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
 
 function loadStoredIdList(key) {
@@ -1555,11 +1556,51 @@ function CodexPage() {
   const [forkingResponse, setForkingResponse] = useState(null)
   const forkingResponseRef = useRef(null)
   const draftRef = useRef('')
+  const draftKeyRef = useRef(NEW_DRAFT_KEY)
+  const threadDraftsRef = useRef(new Map())
+  const forgottenDraftIdsRef = useRef(new Set())
+  const newSelectionRef = useRef(0)
   const newCwdRef = useRef('')
   const scrollRef = useRef(null)
   const textareaRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
+
+  const storeDraft = (key, value) => {
+    if (key !== NEW_DRAFT_KEY && (typeof key !== 'string' || key === '')) return
+    const next = typeof value === 'string' ? value : ''
+    if (next === '') threadDraftsRef.current.delete(key)
+    else threadDraftsRef.current.set(key, next)
+    if (draftKeyRef.current === key) {
+      draftRef.current = next
+      setDraft(next)
+    }
+  }
+
+  const switchDraftKey = (key) => {
+    const nextKey = key === NEW_DRAFT_KEY || (typeof key === 'string' && key !== '') ? key : NEW_DRAFT_KEY
+    if (typeof nextKey === 'string') forgottenDraftIdsRef.current.delete(nextKey)
+    const currentKey = draftKeyRef.current
+    const currentValue = draftRef.current
+    if (currentValue === '') threadDraftsRef.current.delete(currentKey)
+    else threadDraftsRef.current.set(currentKey, currentValue)
+    draftKeyRef.current = nextKey
+    const nextValue = threadDraftsRef.current.get(nextKey) || ''
+    draftRef.current = nextValue
+    setDraft(nextValue)
+  }
+
+  const forgetThreadDraft = (id) => {
+    if (typeof id !== 'string' || id === '') return
+    forgottenDraftIdsRef.current.add(id)
+    threadDraftsRef.current.delete(id)
+    if (draftKeyRef.current === id) {
+      draftKeyRef.current = NEW_DRAFT_KEY
+      const nextValue = threadDraftsRef.current.get(NEW_DRAFT_KEY) || ''
+      draftRef.current = nextValue
+      setDraft(nextValue)
+    }
+  }
 
   useEffect(() => { activeThreadRef.current = activeThread }, [activeThread])
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
@@ -1571,7 +1612,6 @@ function CodexPage() {
   useEffect(() => { modelsRef.current = models }, [models])
   useEffect(() => { profilesRef.current = profiles }, [profiles])
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
-  useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
@@ -1863,6 +1903,7 @@ function CodexPage() {
         setPinnedIds((prev) => prev.filter((x) => x !== id))
         setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
         updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
+        forgetThreadDraft(id)
         if (id === activeId) {
           selectedIdRef.current = null
           setSelectedId(null)
@@ -2060,8 +2101,8 @@ function CodexPage() {
     setLoadingThread(false)
     setAlert('')
     updatePendingSteers(() => [])
-    setDraft('')
-    draftRef.current = ''
+    newSelectionRef.current += 1
+    switchDraftKey(NEW_DRAFT_KEY)
     setBusy(false)
     forceScrollRef.current = true
     setPane('chat')
@@ -2084,6 +2125,7 @@ function CodexPage() {
     if (!id || busy) return
     setPane('chat')
     if (selectedIdRef.current === id && activeThreadRef.current) return
+    switchDraftKey(id)
     selectedIdRef.current = id
     setSelectedId(id)
     setLoadingThread(true)
@@ -2137,8 +2179,10 @@ function CodexPage() {
     }
     setBusy(true)
     setAlert('')
-    setDraft('')
-    draftRef.current = ''
+    let targetDraftKey = draftKeyRef.current
+    const submittedFromNew = selectedIdRef.current === null && targetDraftKey === NEW_DRAFT_KEY
+    const submittedSelection = newSelectionRef.current
+    storeDraft(targetDraftKey, '')
     let steeringId = null
     let steeringThreadId = null
     try {
@@ -2169,6 +2213,8 @@ function CodexPage() {
       let effort = selectedEffortRef.current
       const mode = modeIdRef.current
       const approval = approvalPolicyRef.current
+      let effectiveMode = mode
+      let effectiveApproval = approval
       const isPlan = collabModeRef.current === 'plan'
       const planSupported = (collabModesRef.current || []).some((m) => m && m.mode === 'plan')
       if (!threadId) {
@@ -2182,30 +2228,46 @@ function CodexPage() {
         const thread = started && started.thread
         if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回新线程。')
         threadId = thread.id
-        selectedIdRef.current = threadId
-        setSelectedId(threadId)
-        setPane('chat')
-        const normalized = normalizeThread(thread)
-        normalized.turns = []
-        setActiveThread(normalized)
-        setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== threadId)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
-        applyThreadResult(started)
-        // thread/start 不接受 effort / collaborationMode，响应里带的是默认值；
-        // 新线程首回合要保留用户在界面上选好的推理强度与计划模式。
-        const startedModel = started && typeof started.model === 'string' && started.model !== '' ? started.model : ''
-        if (startedModel !== '') model = startedModel
-        if (effort !== '') {
-          selectedEffortRef.current = effort
-          setSelectedEffort(effort)
-        } else {
-          effort = selectedEffortRef.current
+        targetDraftKey = threadId
+        let adoptView = false
+        if (submittedFromNew && newSelectionRef.current === submittedSelection) {
+          const carriedDraft = threadDraftsRef.current.get(NEW_DRAFT_KEY) || ''
+          const onNewSlot = draftKeyRef.current === NEW_DRAFT_KEY && selectedIdRef.current === null
+          threadDraftsRef.current.delete(NEW_DRAFT_KEY)
+          if (carriedDraft === '') threadDraftsRef.current.delete(threadId)
+          else threadDraftsRef.current.set(threadId, carriedDraft)
+          if (onNewSlot) {
+            draftKeyRef.current = threadId
+            draftRef.current = carriedDraft
+            adoptView = true
+          }
         }
-        collabModeRef.current = isPlan ? 'plan' : 'default'
-        setCollabMode(isPlan ? 'plan' : 'default')
-        forceScrollRef.current = true
+        setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== threadId)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        if (adoptView) {
+          selectedIdRef.current = threadId
+          setSelectedId(threadId)
+          setPane('chat')
+          const normalized = normalizeThread(thread)
+          normalized.turns = []
+          setActiveThread(normalized)
+          applyThreadResult(started)
+          // thread/start 不接受 effort / collaborationMode，响应里带的是默认值；
+          // 新线程首回合要保留用户在界面上选好的推理强度与计划模式。
+          const startedModel = started && typeof started.model === 'string' && started.model !== '' ? started.model : ''
+          if (startedModel !== '') model = startedModel
+          if (effort !== '') {
+            selectedEffortRef.current = effort
+            setSelectedEffort(effort)
+          } else {
+            effort = selectedEffortRef.current
+          }
+          collabModeRef.current = isPlan ? 'plan' : 'default'
+          setCollabMode(isPlan ? 'plan' : 'default')
+          effectiveMode = modeIdRef.current || mode
+          effectiveApproval = approvalPolicyRef.current || approval
+          forceScrollRef.current = true
+        }
       }
-      const effectiveMode = modeIdRef.current || mode
-      const effectiveApproval = approvalPolicyRef.current || approval
       const turnParams = {
         threadId,
         input: [{ type: 'text', text }],
@@ -2236,22 +2298,20 @@ function CodexPage() {
         echoedSteerIdsRef.current.delete(steeringId)
         if (stillPending) updatePendingSteers((prev) => prev.filter((p) => p.id !== steeringId))
         const confirmedInThread = !stillPending && wasEchoed
-        const stillOnSource = steeringThreadId !== null && selectedIdRef.current === steeringThreadId
         if (confirmedInThread) {
           setAlert(`追加指令已出现在会话中，但确认响应失败：${message}`)
         } else {
           setAlert(`追加指令失败：${message}`)
-          if (stillOnSource) {
-            const current = draftRef.current
+          if (steeringThreadId && !forgottenDraftIdsRef.current.has(steeringThreadId)) {
+            const current = threadDraftsRef.current.get(steeringThreadId) || ''
             const restored = current.trim() === '' ? text : `${text}\n\n${current}`
-            setDraft(restored)
-            draftRef.current = restored
+            storeDraft(steeringThreadId, restored)
           }
         }
         if (steeringThreadId) void refreshActive(steeringThreadId)
       } else {
         setAlert(message)
-        if (draftRef.current === '') { setDraft(text); draftRef.current = text }
+        if (!forgottenDraftIdsRef.current.has(targetDraftKey) && (threadDraftsRef.current.get(targetDraftKey) || '') === '') storeDraft(targetDraftKey, text)
       }
     } finally {
       setBusy(false)
@@ -2335,6 +2395,7 @@ function CodexPage() {
     setPinnedIds((prev) => prev.filter((x) => x !== id))
     setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
     updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
+    forgetThreadDraft(id)
     if (selectedIdRef.current === id) {
       selectedIdRef.current = null
       setSelectedId(null)
@@ -2368,6 +2429,7 @@ function CodexPage() {
       const thread = result && result.thread
       if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回分叉后的线程。')
       const normalized = normalizeThread(thread)
+      switchDraftKey(thread.id)
       selectedIdRef.current = thread.id
       setSelectedId(thread.id)
       setActiveThread(normalized)
@@ -2409,6 +2471,7 @@ function CodexPage() {
       setThreads((prev) => [threadSummary(forked), ...prev.filter((t) => t.id !== forked.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
       void loadThreads()
       if (selectedIdRef.current !== sourceThreadId) return
+      switchDraftKey(forked.id)
       selectedIdRef.current = forked.id
       setSelectedId(forked.id)
       setActiveThread(normalizeThread(forked))
@@ -2881,7 +2944,7 @@ function CodexPage() {
               rows: 1,
               placeholder: status && status.connected ? '给 Codex 发消息…' : 'Codex 服务端未连接…',
               value: draft,
-              onChange: (event) => { setDraft(event.target.value); draftRef.current = event.target.value },
+              onChange: (event) => { storeDraft(draftKeyRef.current, event.target.value) },
               onKeyDown: (event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
