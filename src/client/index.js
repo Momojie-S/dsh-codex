@@ -172,7 +172,8 @@ const CSS = `
 .cdx-question-input input { font-size:13px; }
 
 /* ---------------- composer ---------------- */
-.cdx-composer-wrap { flex:none; padding:0 16px 6px; background:var(--dsw-alias-bg-base,#fff); }
+.cdx-composer-wrap { position:relative; flex:none; padding:0 16px 6px; background:var(--dsw-alias-bg-base,#fff); }
+.cdx-jump-bottom.cdx-jump-bottom { position:absolute; top:-44px; left:50%; transform:translateX(-50%); z-index:3; height:32px; min-height:32px; padding:0 12px; border-radius:999px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); align-items:center; gap:4px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary,#61666b); background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 2px 10px rgba(0,0,0,.1); white-space:nowrap; }
 .cdx-composer-column { max-width:1794px; margin:0 auto; width:100%; min-width:0; }
 .cdx-alert { display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:9px 10px 9px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12.5px; line-height:19px; overflow-wrap:anywhere; }
 .cdx-alert-text { flex:1; min-width:0; white-space:pre-wrap; }
@@ -216,6 +217,7 @@ const CSS = `
   .cdx-thread:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-cwd-chip:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-jump-bottom.cdx-jump-bottom:not(:disabled):hover { background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); border-color:var(--dsw-alias-border-l2,rgba(0,0,0,.12)); }
   .cdx-msg-action.cdx-msg-action:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
   .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
@@ -260,6 +262,7 @@ const CSS = `
   .cdx-tool-card { padding:2px 8px; }
   .cdx-tool-sub { max-width:100%; }
   .cdx-composer-wrap { padding:0 6px max(6px, env(safe-area-inset-bottom)); }
+  .cdx-jump-bottom.cdx-jump-bottom { top:-48px; height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-composer { border-radius:24px; min-height:92px; padding-top:7px; }
   .cdx-textarea { padding:2px 14px 0; max-height:160px; font-size:16px; line-height:24px; }
   .cdx-composer-bar { padding:6px 10px 9px; gap:6px; align-items:flex-end; }
@@ -332,6 +335,7 @@ async function postRespond(body) {
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
 const NEW_DRAFT_KEY = Symbol('new-draft')
+const NEAR_BOTTOM_PX = 180
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
 
 function loadStoredIdList(key) {
@@ -1509,6 +1513,8 @@ function CodexPage() {
   const [activeThread, setActiveThread] = useState(null)
   const activeThreadRef = useRef(null)
   const [loadingThread, setLoadingThread] = useState(false)
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false)
+  const [jumpRequestSeq, setJumpRequestSeq] = useState(0)
   const [pending, setPending] = useState([])
   const [pendingSteers, setPendingSteers] = useState([])
   const pendingSteersRef = useRef([])
@@ -1562,6 +1568,8 @@ function CodexPage() {
   const newSelectionRef = useRef(0)
   const newCwdRef = useRef('')
   const scrollRef = useRef(null)
+  const followPresentRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
   const textareaRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
@@ -2123,8 +2131,12 @@ function CodexPage() {
 
   const openThread = async (id) => {
     if (!id || busy) return
+    const returningFromList = pane === 'list'
     setPane('chat')
-    if (selectedIdRef.current === id && activeThreadRef.current) return
+    if (selectedIdRef.current === id && activeThreadRef.current) {
+      if (returningFromList) forceScrollRef.current = true
+      return
+    }
     switchDraftKey(id)
     selectedIdRef.current = id
     setSelectedId(id)
@@ -2179,6 +2191,9 @@ function CodexPage() {
     }
     setBusy(true)
     setAlert('')
+    forceScrollRef.current = true
+    followPresentRef.current = true
+    setJumpRequestSeq((seq) => seq + 1)
     let targetDraftKey = draftKeyRef.current
     const submittedFromNew = selectedIdRef.current === null && targetDraftKey === NEW_DRAFT_KEY
     const submittedSelection = newSelectionRef.current
@@ -2579,12 +2594,53 @@ function CodexPage() {
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180
-    if (forceScrollRef.current || nearBottom) {
+    if (loadingThread) {
+      setShowJumpToBottom(false)
+      return
+    }
+    // 移动端列表页会隐藏 .cdx-main，此时滚动容器没有布局尺寸；不要据此判定跟随状态。
+    if (el.clientHeight === 0 || el.scrollHeight === 0) return
+    const scrollTop = el.scrollTop
+    const distance = el.scrollHeight - scrollTop - el.clientHeight
+    const movedUp = scrollTop < lastScrollTopRef.current - 1
+    if (!forceScrollRef.current && movedUp && distance >= NEAR_BOTTOM_PX) {
+      followPresentRef.current = false
+      lastScrollTopRef.current = scrollTop
+      setShowJumpToBottom(true)
+      return
+    }
+    if (forceScrollRef.current || followPresentRef.current) {
       el.scrollTop = el.scrollHeight
       forceScrollRef.current = false
+      followPresentRef.current = true
+      lastScrollTopRef.current = el.scrollTop
+      setShowJumpToBottom(false)
+    } else {
+      lastScrollTopRef.current = scrollTop
     }
-  }, [activeThread, pending, pendingSteers, loadingThread])
+  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq])
+
+  const handleScroll = (event) => {
+    const el = event.currentTarget
+    if (el.clientHeight === 0 || el.scrollHeight === 0) return
+    const movedUp = el.scrollTop < lastScrollTopRef.current - 1
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const following = distance < NEAR_BOTTOM_PX
+    followPresentRef.current = following
+    if (movedUp) forceScrollRef.current = false
+    lastScrollTopRef.current = el.scrollTop
+    setShowJumpToBottom(!following)
+  }
+
+  const jumpToBottom = () => {
+    const el = scrollRef.current
+    if (!el) return
+    followPresentRef.current = true
+    forceScrollRef.current = false
+    el.scrollTop = el.scrollHeight
+    lastScrollTopRef.current = el.scrollTop
+    setShowJumpToBottom(false)
+  }
 
   const permissionOptions = useMemo(() => {
     const raw = Array.isArray(profiles) && profiles.length > 0
@@ -2855,7 +2911,10 @@ function CodexPage() {
           h(StatusDot, { status }), connectionText(status)),
         pending.length > 0 ? h('button', {
           type: 'button', className: 'cdx-pending-hint',
-          onClick: () => setPane('chat'),
+          onClick: () => {
+            if (pane === 'list') forceScrollRef.current = true
+            setPane('chat')
+          },
         }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pending.length}`) : null),
       h('div', { className: 'cdx-list' },
         listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
@@ -2910,7 +2969,7 @@ function CodexPage() {
               onDelete: () => setDeleteOpen(true),
             }) : null)),
         h('div', { className: 'cdx-tabs' }, h('span', { className: 'cdx-tab active' }, '对话'))),
-      h('div', { className: 'cdx-scroll', ref: scrollRef },
+      h('div', { className: 'cdx-scroll', id: 'cdx-message-scroll', ref: scrollRef, onScroll: handleScroll },
         h('div', { className: 'cdx-column' },
           loadingThread ? h('div', { className: 'cdx-loading' }, '正在加载会话…') : null,
           !loadingThread && !activeThread ? h('div', { className: 'cdx-welcome' },
@@ -2919,6 +2978,14 @@ function CodexPage() {
             h('div', { className: 'cdx-welcome-sub' }, '对话与历史由独立 Codex 服务端保存。在下方输入消息开始，或从会话列表打开已有对话。')) : null,
           activeThread ? renderItems(activeThread) : null)),
       h('div', { className: 'cdx-composer-wrap' },
+        activeThread && showJumpToBottom ? h(P.Button, {
+          variant: 'outline', size: 'sm', className: 'cdx-jump-bottom',
+          'aria-label': '回到底部',
+          'aria-controls': 'cdx-message-scroll',
+          title: '滚动到最新消息',
+          icon: h(P.IconChevronDownOutlineRegular, { size: 14 }),
+          onClick: jumpToBottom,
+        }, '回到底部') : null,
         h('div', { className: 'cdx-composer-column' },
           alert ? h('div', { className: 'cdx-alert' },
             h('span', { className: 'cdx-alert-text' }, alert),
