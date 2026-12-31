@@ -107,6 +107,7 @@ const CSS = `
 .cdx-welcome-title { font-size:22px; line-height:30px; font-weight:600; letter-spacing:.2px; margin-bottom:6px; }
 .cdx-welcome-sub { font-size:13px; line-height:22px; color:var(--dsw-alias-label-tertiary,#81858c); max-width:460px; }
 .cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; min-width:0; }
+.cdx-msg-pending { opacity:.72; }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -310,6 +311,13 @@ async function postRespond(body) {
     const message = json && typeof json.error === 'string' ? json.error : `HTTP ${response.status}`
     throw new Error(message)
   }
+}
+
+function makeClientMessageId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  } catch { /* 非安全上下文没有 randomUUID */ }
+  return `cdx-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 function formatRelative(seconds) {
@@ -1353,6 +1361,17 @@ function CodexPage() {
   const activeThreadRef = useRef(null)
   const [loadingThread, setLoadingThread] = useState(false)
   const [pending, setPending] = useState([])
+  const [pendingSteers, setPendingSteers] = useState([])
+  const pendingSteersRef = useRef([])
+  const echoedSteerIdsRef = useRef(new Set())
+  const updatePendingSteers = useCallback((updater) => {
+    const prev = pendingSteersRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    if (next === prev) return prev
+    pendingSteersRef.current = next
+    setPendingSteers(next)
+    return next
+  }, [])
   const [responding, setResponding] = useState(false)
   const [alert, setAlert] = useState('')
   const [listError, setListError] = useState('')
@@ -1520,6 +1539,7 @@ function CodexPage() {
       const thread = result && result.thread
       if (thread && selectedIdRef.current === id) {
         setActiveThread(normalizeThread(thread))
+        updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
       }
     } catch { /* 刷新失败保留现状 */ }
   }, [])
@@ -1597,6 +1617,44 @@ function CodexPage() {
     setThreads((prev) => upsertThreadSummary(prev, raw))
   }
 
+  const reconcilePendingSteerItem = (threadId, turnId, item) => {
+    if (!item || item.type !== 'userMessage' || typeof item.id !== 'string') return
+    if (typeof threadId !== 'string' || typeof turnId !== 'string') return
+    const text = joinTextParts(item.content).trim()
+    let echoedId = null
+    updatePendingSteers((prev) => {
+      const relevant = prev.filter((p) => p.threadId === threadId && p.turnId === turnId)
+      if (relevant.length === 0) return prev
+      // 两阶段匹配：先按 clientUserMessageId 精确命中，再在尚未见过该回声 id 的 pending 里按文本回退。
+      let match = relevant.find((p) => p.id === item.id) || null
+      if (!match) {
+        match = relevant.find((p) => {
+          const known = Array.isArray(p.knownUserIds) ? p.knownUserIds : []
+          return !known.includes(item.id) && text !== '' && text === p.text.trim()
+        }) || null
+      }
+      let changed = match !== null
+      const next = []
+      for (const pending of prev) {
+        if (pending === match) { echoedId = pending.id; continue }
+        if (pending.threadId !== threadId || pending.turnId !== turnId) { next.push(pending); continue }
+        const known = Array.isArray(pending.knownUserIds) ? pending.knownUserIds : []
+        if (known.includes(item.id)) { next.push(pending); continue }
+        changed = true
+        next.push({ ...pending, knownUserIds: [...known, item.id] })
+      }
+      return changed ? next : prev
+    })
+    if (echoedId !== null) {
+      const echoed = echoedSteerIdsRef.current
+      if (echoed.size >= 200) {
+        const oldest = echoed.values().next().value
+        if (oldest !== undefined) echoed.delete(oldest)
+      }
+      echoed.add(echoedId)
+    }
+  }
+
   const handleNotification = (method, params) => {
     const activeId = selectedIdRef.current
     switch (method) {
@@ -1622,6 +1680,7 @@ function CodexPage() {
       case 'thread/deleted': {
         const id = params.threadId
         setThreads((prev) => prev.filter((t) => t.id !== id))
+        updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
         if (id === activeId) {
           selectedIdRef.current = null
           setSelectedId(null)
@@ -1638,12 +1697,19 @@ function CodexPage() {
         return
       }
       case 'turn/started': {
+        if (typeof params.threadId === 'string' && params.turn && typeof params.turn.id === 'string') {
+          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || p.turnId === params.turn.id))
+        }
         if (params.threadId !== activeId) return
         if (!params.turn) return
         setActiveThread((prev) => (prev && prev.id === params.threadId ? upsertTurn(prev, params.turn) : prev))
         return
       }
       case 'turn/completed': {
+        if (typeof params.threadId === 'string') {
+          const completedTurnId = params.turn && typeof params.turn.id === 'string' ? params.turn.id : ''
+          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || (completedTurnId !== '' && p.turnId !== completedTurnId)))
+        }
         if (params.threadId === activeId && params.turn) {
           setActiveThread((prev) => (prev && prev.id === params.threadId ? upsertTurn(prev, params.turn) : prev))
         }
@@ -1651,6 +1717,7 @@ function CodexPage() {
         return
       }
       case 'item/started': {
+        if (params.item) reconcilePendingSteerItem(params.threadId, params.turnId, params.item)
         if (params.threadId !== activeId || !params.turnId || !params.item) return
         const incoming = params.item
         setActiveThread((prev) => {
@@ -1670,6 +1737,7 @@ function CodexPage() {
         return
       }
       case 'item/completed': {
+        if (params.item) reconcilePendingSteerItem(params.threadId, params.turnId, params.item)
         if (params.threadId !== activeId || !params.turnId || !params.item) return
         const incoming = params.item
         setActiveThread((prev) => {
@@ -1803,6 +1871,7 @@ function CodexPage() {
     setActiveThread(null)
     setLoadingThread(false)
     setAlert('')
+    updatePendingSteers(() => [])
     setDraft('')
     draftRef.current = ''
     setBusy(false)
@@ -1831,6 +1900,7 @@ function CodexPage() {
     setSelectedId(id)
     setLoadingThread(true)
     setActiveThread(null)
+    updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
     setAlert('')
     forceScrollRef.current = true
     try {
@@ -1881,8 +1951,32 @@ function CodexPage() {
     setAlert('')
     setDraft('')
     draftRef.current = ''
+    let steeringId = null
+    let steeringThreadId = null
     try {
       let threadId = selectedIdRef.current
+      const liveThread = activeThread
+      const liveTurns = liveThread && Array.isArray(liveThread.turns) ? liveThread.turns : []
+      const liveTurn = liveTurns.length > 0 ? liveTurns[liveTurns.length - 1] : null
+      if (threadId && liveThread && liveThread.id === threadId && liveTurn && liveTurn.status === 'inProgress' && typeof liveTurn.id === 'string') {
+        steeringId = makeClientMessageId()
+        steeringThreadId = threadId
+        const knownUserIds = []
+        for (const item of Array.isArray(liveTurn.items) ? liveTurn.items : []) {
+          if (item && item.type === 'userMessage' && typeof item.id === 'string') knownUserIds.push(item.id)
+        }
+        updatePendingSteers((prev) => [...prev.filter((p) => p.id !== steeringId), { id: steeringId, threadId, turnId: liveTurn.id, text, knownUserIds }])
+        const steered = await rpc('turn/steer', {
+          threadId,
+          expectedTurnId: liveTurn.id,
+          input: [{ type: 'text', text }],
+          clientUserMessageId: steeringId,
+        })
+        if (steered && typeof steered.turnId === 'string' && steered.turnId !== liveTurn.id) {
+          updatePendingSteers((prev) => prev.map((p) => p.id === steeringId ? { ...p, turnId: steered.turnId } : p))
+        }
+        return
+      }
       let model = selectedModelRef.current
       let effort = selectedEffortRef.current
       const mode = modeIdRef.current
@@ -1947,8 +2041,30 @@ function CodexPage() {
         setActiveThread((prev) => (prev && prev.id === threadId ? upsertTurn(prev, turnResult.turn) : prev))
       }
     } catch (error) {
-      setAlert(error instanceof Error ? error.message : String(error))
-      if (draftRef.current === '') { setDraft(text); draftRef.current = text }
+      const message = error instanceof Error ? error.message : String(error)
+      if (steeringId) {
+        const stillPending = pendingSteersRef.current.some((p) => p.id === steeringId)
+        const wasEchoed = echoedSteerIdsRef.current.has(steeringId)
+        echoedSteerIdsRef.current.delete(steeringId)
+        if (stillPending) updatePendingSteers((prev) => prev.filter((p) => p.id !== steeringId))
+        const confirmedInThread = !stillPending && wasEchoed
+        const stillOnSource = steeringThreadId !== null && selectedIdRef.current === steeringThreadId
+        if (confirmedInThread) {
+          setAlert(`追加指令已出现在会话中，但确认响应失败：${message}`)
+        } else {
+          setAlert(`追加指令失败：${message}`)
+          if (stillOnSource) {
+            const current = draftRef.current
+            const restored = current.trim() === '' ? text : `${text}\n\n${current}`
+            setDraft(restored)
+            draftRef.current = restored
+          }
+        }
+        if (steeringThreadId) void refreshActive(steeringThreadId)
+      } else {
+        setAlert(message)
+        if (draftRef.current === '') { setDraft(text); draftRef.current = text }
+      }
     } finally {
       setBusy(false)
     }
@@ -2018,6 +2134,7 @@ function CodexPage() {
   // thread actions
   const removeActiveThreadLocally = (id) => {
     setThreads((prev) => prev.filter((t) => t.id !== id))
+    updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
     if (selectedIdRef.current === id) {
       selectedIdRef.current = null
       setSelectedId(null)
@@ -2111,7 +2228,7 @@ function CodexPage() {
       el.scrollTop = el.scrollHeight
       forceScrollRef.current = false
     }
-  }, [activeThread, pending, loadingThread])
+  }, [activeThread, pending, pendingSteers, loadingThread])
 
   const permissionOptions = useMemo(() => {
     const raw = Array.isArray(profiles) && profiles.length > 0
@@ -2217,6 +2334,11 @@ function CodexPage() {
         const streaming = running && isLastTurn && i === items.length - 1
         const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming })
         if (node) nodes.push(node)
+      }
+      for (const pendingSteer of pendingSteers) {
+        if (pendingSteer.threadId !== thread.id || pendingSteer.turnId !== turn.id) continue
+        nodes.push(h('div', { className: 'cdx-msg-user cdx-msg-pending', key: `steer-${pendingSteer.id}` },
+          h(P.UserMessageBubble, { className: 'cdx-bubble' }, pendingSteer.text)))
       }
       if (turn.error && typeof turn.error.message === 'string' && turn.error.message !== '') {
         nodes.push(h('div', { className: 'cdx-msg-error', key: `${turn.id}-err` }, turn.error.message))
@@ -2414,21 +2536,23 @@ function CodexPage() {
                     onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
                   })),
               h('div', { className: 'cdx-composer-send' },
-                turnRunning
+                turnRunning && draft.trim() === ''
                   ? h(P.Button, {
                     variant: 'primary', size: 'md', className: 'cdx-send stop',
-                    'aria-label': '停止这一回合', title: '停止这一回合',
+                    'aria-label': '停止这一回合', title: busy ? '正在发送追加指令…' : '停止这一回合',
+                    disabled: busy,
                     icon: h(P.IconStopFillRegular, { size: 14 }),
                     onClick: () => { void stopTurn() },
                   })
                   : h(P.Button, {
                     variant: 'primary', size: 'md', className: 'cdx-send',
-                    'aria-label': '发送', title: '发送',
+                    'aria-label': turnRunning ? '追加指令' : '发送',
+                    title: turnRunning ? '追加到正在运行的回合（不中断任务）' : '发送',
                     disabled: busy || draft.trim() === '' || !(status && status.connected),
                     icon: h(P.IconSendOutlineRegular, { size: 18 }),
                     onClick: () => { void handleSend() },
                   })))),
-          h('div', { className: 'cdx-composer-foot' }, 'Enter 发送 · Shift+Enter 换行 · 会话与历史由 Codex 保存')))),
+          h('div', { className: 'cdx-composer-foot' }, 'Enter 发送（运行中则追加指令）· Shift+Enter 换行 · 会话与历史由 Codex 保存')))),
     h(RenameDialog, {
       open: renameOpen,
       initial: activeThread ? (activeThread.name || '') : '',

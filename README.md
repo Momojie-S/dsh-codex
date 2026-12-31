@@ -2,7 +2,7 @@
 
 在 DSH Web 的侧边栏增加一个 **Codex** 标签页：点开是一套仿 DSH Web 的独立 Codex 对话界面，连到本机独立运行的 Codex app-server；同时把官方 `codex` 命令行封装成两个 DSH Agent 工具（`codex_exec`、`codex_threads`）。
 
-对话、历史、工具执行与登录态全部由 Codex 自己管理，**不经过 DSH 会话核心，也不在插件里落盘**。插件只负责连接 Codex 服务端并提供前端。
+对话、历史、工具执行与登录态全部由 Codex 自己管理，**不经过 DSH 会话核心，也不在插件里落盘**。插件只负责连接 Codex 服务端并提供前端。功能参考开源 Codex Web 客户端 [`sjtrny/codex-web`](https://github.com/sjtrny/codex-web)，视觉与组件遵循 DSH Web。
 
 ## 环境要求
 
@@ -19,7 +19,7 @@
 
 - **会话列表**：来自 Codex 服务端 `thread/list`（包含你手敲 `codex` CLI 产生的线程），按今天/昨天/最近 7 天/更早分组；支持搜索框过滤、刷新、「新对话」。打开会话后，标题右侧的「会话操作」菜单可重命名、分叉对话、归档或删除对话。
 - **对话区**：流式回答、可展开的思考过程、命令执行卡片（命令、输出、退出码、复制）、文件更改卡片（官方 diff 代码块）、MCP/动态工具调用卡片、网页搜索卡片；会话历史来自 `thread/resume` / `thread/read`。渲染与交互控件直接使用 DSH 官方组件库 `@deepseek-ai/dsh-client-ui-primitives`（MarkdownText、UserMessageBubble、TerminalBlock、DisclosureRow、CodeBlock、JsonBlock、WebBlock、Menu、Button、Input、Tag、StateDot、Modal、Tooltip、权限图标等）。
-- **输入框**：`Enter` 发送、`Shift+Enter` 换行；回合进行中发送按钮变为停止按钮（`turn/interrupt`）。新对话可填工作目录。
+- **输入框**：`Enter` 发送、`Shift+Enter` 换行。回合进行中：输入框为空时按钮是停止（`turn/interrupt`），在空输入框按 Enter 不会中止任务；输入文字后按钮变为「追加指令」，发送会走 `turn/steer` 把补充说明/修正追加到当前回合而不打断任务，发送后先显示半透明乐观消息气泡，收到服务端回声后去重；未被回声确认的失败会保留并恢复草稿、提示错误、不自动重试（若回声已出现在会话中但回执失败，则只提示确认失败、不再复制一份草稿）；请求在途时停止按钮暂不可点。新对话可填工作目录。
 - **模式选择**：输入框元信息区提供 Codex 权限模式菜单——「只读」（`:read-only` + `never`）、「工作区内修改」（`:workspace` + `on-request`）、「完全访问」（`:danger-full-access` + `never`）；服务端返回的自定义权限档案也会列在菜单里。切换后的模式在当前线程后续回合生效。另有模型选择、推理强度选择，以及可用的 Codex **计划模式**开关（`collaborationMode: plan/default`）。
 - **审批与提问**：Codex 发来的请求显示在输入框上方并按服务端给出的选项渲染按钮：
   - 命令执行审批：按服务端 `availableDecisions` 提供允许、本会话内允许、拒绝、中止回合、始终允许此类命令（execpolicy 修订）、网络策略修订等决定；
@@ -73,6 +73,7 @@ node --test test-*.mjs
 - `node scripts/build.mjs` 成功；9 项单元测试通过（CLI 参数与 JSONL 解析、假 CLI 子进程、工具注册与摘要、桥接握手含 `experimentalApi` 能力、请求/通知/权限审批应答/断线）。
 - 临时实例 `http://127.0.0.1:3099` + 真实 Codex app-server 已用调试浏览器验证：侧边栏入口、连接与状态、会话列表与搜索、打开历史、发消息流式渲染、官方 Markdown/气泡/TerminalBlock 渲染、权限模式选择（`thread/resume` 实测返回 `:read-only` + `never`）、模型与推理强度菜单、计划模式开关、`requestUserInput` 表单（选择选项提交后模型继续并回复所选颜色）、命令审批卡片动态按钮与执行、重命名/分叉/删除对话。
 - 用 `ws://127.0.0.1:21016` 的假 app-server 验证了 `item/permissions/requestApproval` 卡片渲染与应答：勾选「本会话内允许」后收到 `scope: "session"` 的权限授予结果。
+- 运行中追加指令（`turn/steer`）实测：真实 Codex app-server 上运行 `Start-Sleep -Seconds 25` 命令期间输入追加指令，按钮从停止切为「追加指令」，乐观气泡在等待约 20 秒后由真实 `userMessage` 回声接替且无重复，模型最终答复同时包含命令输出 `STEER_REAL_DONE` 与追加指令要求的 `STEER_ACK_RECEIVED`；假 app-server 上验证了两条同文本追加指令的回声去重、`expectedTurnId` 过期失败时恢复草稿（含临时新输入）且不自动重发、回合完成清理未回声的乐观气泡、空草稿 Enter 不触发停止或追加、追加在途时停止按钮禁用、回声已到但回执失败时不重复恢复草稿、steer 在途时点新对话不串草稿。
 - 移动端以 390×844 触控视口验证：列表/对话单列切换、返回按钮、输入框与选择器换行、无横向溢出、触控控件尺寸和 16px 输入字号。
 - 已知环境现象：S4U 后台会话下 Codex 沙箱命令偶尔报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，属 Codex 沙箱 runner 问题；UI 会如实显示失败卡片。
 - 设计说明见 [docs/design/overview.md](docs/design/overview.md)。

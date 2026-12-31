@@ -3,7 +3,7 @@
 ## 目标 / 非目标
 
 **目标**
-- 在 DSH Web 左栏增加 Codex 标签页，主面板渲染一套与 DSH Web 视觉、交互一致的独立 Codex 对话界面，并适配移动端单列布局。
+- 在 DSH Web 左栏增加 Codex 标签页，主面板渲染一套与 DSH Web 视觉、交互一致的独立 Codex 对话界面，并适配移动端单列布局；功能参考开源项目 [`sjtrny/codex-web`](https://github.com/sjtrny/codex-web)。
 - 对话、流式输出、工具执行卡片、审批、会话列表与历史全部来自独立的 Codex app-server；插件不依赖 DSH 会话日志/Agent 运行时，也不保存 Codex 历史。
 - 尽量放开 Codex 自身能力：转发全部应用层 JSON-RPC、启用 experimental API、提供权限模式/计划模式/推理强度选择，并真实应答权限与提问类服务端请求。
 - 把官方 `codex` CLI 封装成 DSH Agent 工具，供 Agent 发起/续接 Codex 对话，并查看线程列表与历史摘要。
@@ -74,6 +74,7 @@ DSH Host（web profile 内的插件宿主半部）
 - 状态归并（重要）：`turn/completed` 通知的 `turn.items` 只包含最后一条 agentMessage（实测），所以本地按 turnId/itemId 累积合并，不得用通知里的 Turn.items 覆盖本地条目；历史刷新用独立的 `thread/read includeTurns` 结果整体替换。
 - 流式通知：`item/agentMessage/delta` 追加到对应 agentMessage；`item/reasoning/summaryTextDelta|textDelta` 落到临时字段，`item/completed` 用最终 reasoning 条目覆盖；`item/commandExecution/outputDelta` 追加输出；`item/fileChange/patchUpdated` 更新 changes。
 - 新建对话：首次发送时 `thread/start {cwd, model, permissions, approvalPolicy}` → `turn/start {threadId, input, model, effort, permissions, approvalPolicy, collaborationMode}`，线程立即加入左侧列表。
+- **运行中追加指令（`turn/steer`）**：`turnRunning` 由当前线程最后一个 turn 的 `status === 'inProgress'` 判定。输入框为空时按钮显示停止（`turn/interrupt`），空草稿按 Enter 直接忽略；运行中输入非空文本时按钮切为「追加指令」，点击或 Enter 走 `turn/steer {threadId, expectedTurnId: activeTurn.id, input:[{type:'text',text}], clientUserMessageId}`，不调用 `turn/start`、不打断任务。发送前在本地 `pendingSteers`（state 与 ref 同步维护）登记乐观消息并立即在对应 turn 末尾渲染（`.cdx-msg-pending` 半透明）；请求在途时停止按钮禁用，避免与 `turn/steer` 抢时序。`item/started` 与 `item/completed` 的 `userMessage` 回声按两阶段匹配消费 pending：先按 `item.id === clientUserMessageId` 精确命中，未命中再对尚未见过该回声 id 的 pending 按文本回退；同一回声只消费一条 pending，并把已出现的回声 id 记入同线程同回合其余 pending 的 `knownUserIds`，避免同文本多条追加、started/completed 成对或原消息重放误消费。被回声命中的 pending id 记入 `echoedSteerIdsRef`；若此后 `turn/steer` 的回执仍失败，界面只提示「追加指令已出现在会话中，但确认响应失败：…」而不恢复草稿。`turn/started`（新回合）与 `turn/completed`、打开线程、新对话、`thread/read` 重连刷新、本地归档/删除及对应服务端通知时清理 pending。`turn/steer` 未被回声确认的失败会移除该 pending，弹出「追加指令失败：…」，并在仍停留于发起线程时把原文恢复到草稿（若期间用户又输入了新内容则用空行拼在原文后面），随后调用 `thread/read` 刷新可能已过期的回合状态；不自动重试。
 - 打开历史线程：`thread/resume {threadId}`（返回含 turns 的线程与当前有效设置）。断线重连后若当前有选中线程则 `thread/read includeTurns` 重新同步，弥补断线期间漏掉的通知。
 - 会话列表操作：搜索框做客户端过滤；重命名调用 `thread/name/set`；分叉调用 `thread/fork` 并切到新线程；归档调用 `thread/archive`；删除需确认后调用 `thread/delete`。
 - **移动端布局**：≤760px 时 `data-mobile-pane` 控制单列切换——初始 `list` 只显示整屏会话列表；`startNew()` / `openThread()` 切到 `chat` 并隐藏列表；顶部返回按钮切回 `list`；在列表页有待处理请求时显示提示按钮可切回对话。不依靠 JS 判断视口，纯 CSS 切换，桌面端始终双列。输入区控件允许换行，新对话工作目录独占一行；`@media (hover: hover)` 限定悬停样式；`@media (pointer: coarse)` 与移动端规则把文本输入字号提升到 16px，侧栏/返回/发送/审批按钮最小高度放大到 40-44px，输入框控件高度 40px。
@@ -94,6 +95,7 @@ DSH Host（web profile 内的插件宿主半部）
 - **代理**：插件不配置、不检查、不代理网络；安全性依赖 Codex 服务端/CLI 读 `~/.codex/.env` 并使用 workbench 网关。改插件配置无法改变出口；要改出口只能改 Codex 配置。
 - **剩余的服务端请求**：MCP elicitation（`mcpServer/elicitation/request`）、客户端动态工具调用（`item/tool/call`）、账号令牌刷新/证明生成等暂无专用网页表单，会显示通用请求卡片并允许拒绝或到 CLI 处理；需要这些能力的回合在网页中可能被拒绝。
 - **历史加载**：`thread/read includeTurns` 在 0.180.0 会触发 `deprecationNotice`（提示改用分页接口）；目前继续使用，后续 Codex 版本若移除需切到 `thread/turns/list` + `thread/items/list`。
+- **运行中追加指令**：依赖 app-server 支持 `turn/steer`（Codex 0.180.0 实测可用）。`expectedTurnId` 与当前活跃回合不一致时请求失败，界面恢复草稿并提示，不自动重试；如果追加指令发出后等待回声期间用户切换/重开线程，乐观气泡会被清理，最终以服务端历史为准。
 - **线程列表**：一次加载最近 100 个线程，搜索为已加载列表的客户端过滤；服务端 `thread/list searchTerm` 尚未接入。
 - **单连接**：宿主到 app-server 只有一条 WebSocket，多个浏览器标签共享；所有标签都会收到 SSE 广播，审批由最先点击的标签应答，其余标签收到 resolved 后移除。SSE 中的服务器请求不区分目标线程，所有页面都会显示待处理卡片。
 - **Windows 沙箱命令执行**：Codex app-server 常驻在 S4U 非交互会话时，其沙箱命令 runner 可能需要多次重试才成功（实测一次命令前两次报 `Failed to create unified exec process: timed out after 15000ms connecting runner pipe-in`，之后成功）；这属于 Codex/沙箱环境行为，不是插件的渲染问题。`完全访问` 模式可绕开沙箱 runner，但也意味着完全信任模型。
@@ -103,4 +105,5 @@ DSH Host（web profile 内的插件宿主半部）
 
 - `node scripts/build.mjs`：tsc 编译 Host → `lib-tmp/`，包裹 Client 为 `window.__ModuleLoader__.load({ id, factory })`，两侧 gate 通过后原子换入 `lib/`；client gate 显式放行 `@deepseek-ai/dsh-client-ui-primitives`。
 - `node --test test-*.mjs`：9 项纯逻辑单测（CLI 参数与 JSONL 解析、假 CLI 子进程调用、工具注册与摘要、桥接握手（含 experimentalApi 能力）/请求/通知/权限审批应答/断线）。
-- 临时 profile `codex-dev`（`dsh --profile codex-dev --from-default-profile web --port 3099 --no-open`）+ 调试浏览器实测了真实 Codex 服务端的权限模式、计划模式提问表单、命令审批、重命名/分叉/删除与移动端 390×844 布局；另用假 app-server 验证了权限请求卡片与 `scope:'session'` 授予应答。正式安装见 README。
+- 临时 profile `codex-dev`（`dsh --profile codex-dev --from-default-profile web --port 3099 --no-open`）+ 调试浏览器实测了真实 Codex 服务端的权限模式、计划模式提问表单、命令审批、重命名/分叉/删除与移动端 390×844 布局；另用假 app-server 验证了权限请求卡片与 `scope:'session'` 授予应答。
+- 运行中追加指令：真实 Codex app-server 上用 25 秒命令回合验证 `turn/steer` 全链路（按钮切换、乐观气泡、真实回声替换且无重复、模型答复包含追加内容）；假 app-server 验证同文本双 pending 回声去重、失败恢复草稿并保留期间新输入、不自动重发、回合完成清理 pending、空草稿 Enter 不触发停止/追加、追加在途时停止按钮禁用、回声先到但 RPC 回执失败时只提示确认失败且不恢复草稿（日志确认不重发）、steer 在途点新对话失败后不串草稿。正式安装见 README。
