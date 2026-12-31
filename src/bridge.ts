@@ -307,7 +307,12 @@ export class CodexBridge {
     }
   }
 
-  private sendRequest(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  private sendRequest(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+    onRequestId?: (id: number) => void,
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const socket = this.socket
       if (!isOpen(socket)) {
@@ -315,6 +320,9 @@ export class CodexBridge {
         return
       }
       const id = this.nextId++
+      if (onRequestId) {
+        try { onRequestId(id) } catch { /* 审计回调失败不影响请求发送 */ }
+      }
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`Codex 服务端响应超时：${method}`))
       }, timeoutMs)
@@ -329,12 +337,17 @@ export class CodexBridge {
     })
   }
 
-  /** 向 Codex 服务端发 JSON-RPC 请求（仅在握手完成且连接存活时允许）。 */
-  request(method: string, params?: unknown, timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS): Promise<unknown> {
+  /** 向 Codex 服务端发 JSON-RPC 请求（仅在握手完成且连接存活时允许）；onRequestId 在发出前收到本次请求 id。 */
+  request(
+    method: string,
+    params?: unknown,
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+    onRequestId?: (id: number) => void,
+  ): Promise<unknown> {
     if (this.state !== 'ready' || !isOpen(this.socket)) {
       return Promise.reject(new Error(this.describeUnavailable()))
     }
-    return this.sendRequest(method, params ?? {}, timeoutMs)
+    return this.sendRequest(method, params ?? {}, timeoutMs, onRequestId)
   }
 
   /** 给浏览器看的未连接原因。 */

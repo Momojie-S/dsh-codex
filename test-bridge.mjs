@@ -121,6 +121,41 @@ test('CodexBridge: handshake, request/response, notifications, server requests a
   }
 })
 
+test('CodexBridge: request reports outgoing JSON-RPC id before sending and isolates callback errors', async () => {
+  const original = globalThis.WebSocket
+  globalThis.WebSocket = FakeWebSocket
+  FakeWebSocket.sockets = []
+  FakeWebSocket.mode = 'auto'
+  const bridge = new CodexBridge(() => 'ws://127.0.0.1:65534')
+  try {
+    bridge.start()
+    const socket = FakeWebSocket.sockets[0]
+    socket.readyState = 1
+    socket.emit('open')
+    await wait(5)
+
+    const observed = []
+    const pending = bridge.request('turn/interrupt', { threadId: 't1', turnId: 'u1' }, undefined, (id) => {
+      observed.push({ id, sentIdsBeforeCallback: socket.sent.map((message) => message.id) })
+    })
+    const sent = socket.sent[socket.sent.length - 1]
+    assert.equal(sent.method, 'turn/interrupt')
+    assert.deepEqual(observed, [{ id: sent.id, sentIdsBeforeCallback: socket.sent.slice(0, -1).map((message) => message.id) }])
+    socket.deliver({ id: sent.id, result: {} })
+    assert.deepEqual(await pending, {})
+
+    const afterThrow = bridge.request('thread/list', { limit: 1 }, undefined, () => { throw new Error('audit callback failed') })
+    const next = socket.sent[socket.sent.length - 1]
+    assert.equal(next.method, 'thread/list')
+    socket.deliver({ id: next.id, result: { data: [] } })
+    assert.deepEqual(await afterThrow, { data: [] })
+  } finally {
+    bridge.stop()
+    await wait(10)
+    globalThis.WebSocket = original
+  }
+})
+
 test('CodexBridge: empty url stays disconnected without creating a socket', () => {
   const original = globalThis.WebSocket
   globalThis.WebSocket = FakeWebSocket

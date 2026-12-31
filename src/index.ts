@@ -14,6 +14,13 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
 import { CodexBridge, type BridgeEvent } from './bridge.js'
+import {
+  classifyInterruptFailure,
+  createInterruptAuditRecord,
+  INTERRUPT_METHOD,
+  InterruptAuditSession,
+  newAuditId,
+} from './interrupt-audit.js'
 import { registerCodexTools } from './tools.js'
 
 export const name = 'dsh-codex'
@@ -187,10 +194,30 @@ export function apply(ctx: Context, config: Config): void {
     // Codex 的新旧方法全部透传，功能面随 Codex 版本自动放开，不在插件侧阉割。
     const rawParams = record.params
     const params = rawParams !== null && typeof rawParams === 'object' && !Array.isArray(rawParams) ? rawParams : {}
+    let audit: InterruptAuditSession | null = null
+    if (method === INTERRUPT_METHOD) {
+      const auditRecord = createInterruptAuditRecord(method, params, record.audit, {
+        auditId: newAuditId(),
+        fallbackConnectionId: newAuditId(),
+      })
+      if (auditRecord) {
+        audit = new InterruptAuditSession(auditRecord, (line) => {
+          // DSH Web 默认没有注册控制台日志导出器，ctx.logger.info 只进内存缓冲、不会出现在应用日志；
+          // 直接写 host 进程 stderr，让审计行进入 dsh web 的 server-err.log（与运维输出同一去向）。
+          try { process.stderr.write(`dsh-codex: ${line}\n`) } catch { /* 日志输出失败不影响请求 */ }
+        })
+      }
+    }
+    const onAuditClientClose = (): void => { audit?.clientClosed() }
+    if (audit) res.once('close', onAuditClientClose)
     try {
-      const result = await bridge.request(method, params)
+      const result = await bridge.request(method, params, undefined, (requestId) => { audit?.received(requestId) })
+      audit?.received()
+      audit?.finish('succeeded')
       sendJson(res, 200, { ok: true, result: result ?? null })
     } catch (error) {
+      audit?.received()
+      audit?.finish(classifyInterruptFailure(error))
       const typed = error as Error & { code?: unknown; data?: unknown }
       sendJson(res, 200, {
         ok: false,
@@ -200,6 +227,8 @@ export function apply(ctx: Context, config: Config): void {
           ...(typed.data !== undefined ? { data: typed.data } : {}),
         },
       })
+    } finally {
+      if (audit) res.off('close', onAuditClientClose)
     }
   }
 

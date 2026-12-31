@@ -337,11 +337,27 @@ function asRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
 }
 
-async function rpc(method, params) {
+function createRpcConnectionId() {
+  try {
+    if (typeof crypto !== 'undefined') {
+      if (typeof crypto.randomUUID === 'function') return crypto.randomUUID().replace(/-/g, '')
+      if (typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16)
+        crypto.getRandomValues(bytes)
+        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+      }
+    }
+  } catch { /* 回退到页面内随机标识 */ }
+  return `client-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+}
+
+const RPC_CONNECTION_ID = createRpcConnectionId()
+
+async function rpc(method, params, audit) {
   const response = await fetch(`${API}/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method, params: params || {} }),
+    body: JSON.stringify({ method, params: params || {}, ...(audit ? { audit } : {}) }),
   })
   let body = null
   try { body = await response.json() } catch { /* 非 JSON 响应 */ }
@@ -3049,7 +3065,7 @@ function CodexPage() {
     const turnId = activeTurn && activeTurn.id
     if (!threadId || !turnId || forkingResponseRef.current !== null) return
     try {
-      await rpc('turn/interrupt', { threadId, turnId })
+      await rpc('turn/interrupt', { threadId, turnId }, { source: 'composer_stop_button', connectionId: RPC_CONNECTION_ID })
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error))
     }
