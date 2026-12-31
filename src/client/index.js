@@ -85,6 +85,9 @@ const CSS = `
 .cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
+.cdx-list-more { display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 4px 4px; }
+.cdx-load-more.cdx-load-more { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
+.cdx-list-more-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); text-align:center; overflow-wrap:anywhere; }
 .cdx-side-foot { flex:none; padding:10px 16px 12px; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* ---------------- main column ---------------- */
@@ -247,6 +250,7 @@ const CSS = `
   .cdx-search input { align-self:stretch; height:100%; font-size:16px; }
   .cdx-thread { min-height:52px; padding:10px 12px; border-radius:12px; }
   .cdx-thread-title { font-size:14px; line-height:21px; }
+  .cdx-load-more.cdx-load-more { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-side-foot { padding:10px 14px 12px; }
   .cdx-header { padding:8px 10px 0; }
   .cdx-title-row { min-height:40px; gap:8px; }
@@ -1505,6 +1509,14 @@ function CodexPage() {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
+  const [threadNextCursor, setThreadNextCursor] = useState(null)
+  const [threadsLoadingMore, setThreadsLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState('')
+  const threadListEpochRef = useRef(0)
+  const threadNextCursorRef = useRef(null)
+  const seenThreadCursorsRef = useRef(new Set())
+  const removedThreadIdsRef = useRef(new Set())
+  const localThreadSummariesRef = useRef(new Map())
   const [pinnedIds, setPinnedIds] = useState(() => loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
   const [hiddenToolActivityIds, setHiddenToolActivityIds] = useState(() => loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
   const [models, setModels] = useState([])
@@ -1766,14 +1778,99 @@ function CodexPage() {
   }, [])
 
   const loadThreads = useCallback(async () => {
+    const epoch = ++threadListEpochRef.current
+    threadNextCursorRef.current = null
+    seenThreadCursorsRef.current = new Set()
+    removedThreadIdsRef.current = new Set()
+    setThreadNextCursor(null)
+    setThreadsLoadingMore(false)
+    setLoadMoreError('')
     try {
       const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at' })
-      const data = Array.isArray(result && result.data) ? result.data : []
-      setThreads(data.map(threadSummary).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      if (epoch !== threadListEpochRef.current) return
+      const removed = removedThreadIdsRef.current
+      const data = (Array.isArray(result && result.data) ? result.data : [])
+        .map(threadSummary)
+        .filter((thread) => thread.id && !removed.has(thread.id))
+      const byId = new Map(data.map((thread) => [thread.id, thread]))
+      const localSummaries = localThreadSummariesRef.current
+      for (const [id, summary] of localSummaries) {
+        if (removed.has(id) || byId.has(id)) continue
+        byId.set(id, summary)
+      }
+      localSummaries.clear()
+      setThreads([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      const nextCursor = result && typeof result.nextCursor === 'string' && result.nextCursor !== '' ? result.nextCursor : null
+      threadNextCursorRef.current = nextCursor
+      setThreadNextCursor(nextCursor)
       setListError('')
     } catch (error) {
+      if (epoch !== threadListEpochRef.current) return
       setListError(error instanceof Error ? error.message : String(error))
     }
+  }, [])
+
+  const loadMoreThreads = useCallback(async () => {
+    const cursor = threadNextCursorRef.current
+    if (!cursor || threadsLoadingMore) return
+    const epoch = threadListEpochRef.current
+    setThreadsLoadingMore(true)
+    setLoadMoreError('')
+    try {
+      const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', cursor })
+      if (epoch !== threadListEpochRef.current) return
+      const removed = removedThreadIdsRef.current
+      const data = Array.isArray(result && result.data) ? result.data : []
+      setThreads((prev) => {
+        const byId = new Map(prev.map((thread) => [thread.id, thread]))
+        for (const raw of data) {
+          const summary = threadSummary(raw)
+          if (!summary.id || byId.has(summary.id) || removed.has(summary.id)) continue
+          byId.set(summary.id, summary)
+        }
+        return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      })
+      const seen = seenThreadCursorsRef.current
+      seen.add(cursor)
+      const candidate = result && typeof result.nextCursor === 'string' && result.nextCursor !== '' ? result.nextCursor : null
+      const nextCursor = candidate && candidate !== cursor && !seen.has(candidate) ? candidate : null
+      threadNextCursorRef.current = nextCursor
+      setThreadNextCursor(nextCursor)
+    } catch (error) {
+      if (epoch !== threadListEpochRef.current) return
+      setLoadMoreError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (epoch === threadListEpochRef.current) setThreadsLoadingMore(false)
+    }
+  }, [threadsLoadingMore])
+
+  const refreshThreadSummary = useCallback(async (id) => {
+    if (!id) return
+    const epoch = threadListEpochRef.current
+    try {
+      const result = await rpc('thread/read', { threadId: id, includeTurns: false })
+      if (epoch !== threadListEpochRef.current) return
+      const thread = result && result.thread
+      if (!thread || typeof thread.id !== 'string' || thread.id !== id) return
+      if (removedThreadIdsRef.current.has(id)) return
+      if (localThreadSummariesRef.current.has(id)) {
+        const previous = localThreadSummariesRef.current.get(id)
+        const next = threadSummary(thread)
+        for (const key of Object.keys(next)) {
+          if (next[key] === null || next[key] === undefined || next[key] === '') next[key] = previous[key]
+        }
+        localThreadSummariesRef.current.set(id, next)
+      }
+      setThreads((prev) => upsertThreadSummary(prev, thread))
+      setActiveThread((prev) => {
+        if (!prev || prev.id !== id) return prev
+        const next = threadSummary(thread)
+        for (const key of Object.keys(next)) {
+          if (next[key] === null || next[key] === undefined || next[key] === '') next[key] = prev[key]
+        }
+        return { ...prev, ...next }
+      })
+    } catch { /* 刷新摘要失败保留本地摘要 */ }
   }, [])
 
   const refreshActive = useCallback(async (id) => {
@@ -1861,6 +1958,12 @@ function CodexPage() {
   }
   eventHandlerRef.current = handleEvent
 
+  const rememberLocalThread = (raw) => {
+    const summary = threadSummary(raw)
+    if (summary.id) localThreadSummariesRef.current.set(summary.id, summary)
+    return summary
+  }
+
   const upsertThreadSummaryState = (raw) => {
     setThreads((prev) => upsertThreadSummary(prev, raw))
   }
@@ -1907,7 +2010,10 @@ function CodexPage() {
     const activeId = selectedIdRef.current
     switch (method) {
       case 'thread/started':
-        if (params.thread) upsertThreadSummaryState(params.thread)
+        if (params.thread) {
+          rememberLocalThread(params.thread)
+          upsertThreadSummaryState(params.thread)
+        }
         return
       case 'thread/name/updated': {
         const id = params.threadId
@@ -1927,6 +2033,10 @@ function CodexPage() {
       case 'thread/archived':
       case 'thread/deleted': {
         const id = params.threadId
+        if (typeof id === 'string' && id !== '') {
+          removedThreadIdsRef.current.add(id)
+          localThreadSummariesRef.current.delete(id)
+        }
         setThreads((prev) => prev.filter((t) => t.id !== id))
         setPinnedIds((prev) => prev.filter((x) => x !== id))
         setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
@@ -1963,14 +2073,27 @@ function CodexPage() {
         return
       }
       case 'turn/completed': {
-        if (typeof params.threadId === 'string') {
+        if (typeof params.threadId === 'string' && params.threadId !== '') {
+          const completedThreadId = params.threadId
           const completedTurnId = params.turn && typeof params.turn.id === 'string' ? params.turn.id : ''
-          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || (completedTurnId !== '' && p.turnId !== completedTurnId)))
+          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== completedThreadId || (completedTurnId !== '' && p.turnId !== completedTurnId)))
+          const rawCompletedAt = params.turn && typeof params.turn.completedAt === 'number' && Number.isFinite(params.turn.completedAt) ? params.turn.completedAt : null
+          const completedAt = rawCompletedAt !== null ? rawCompletedAt : Math.floor(Date.now() / 1000)
+          setThreads((prev) => {
+            let changed = false
+            const next = prev.map((t) => {
+              if (t.id !== completedThreadId) return t
+              if (completedAt <= (t.updatedAt || 0)) return t
+              changed = true
+              return { ...t, updatedAt: completedAt }
+            })
+            return changed ? next.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) : prev
+          })
+          void refreshThreadSummary(completedThreadId)
         }
         if (params.threadId === activeId && params.turn) {
           setActiveThread((prev) => (prev && prev.id === params.threadId ? upsertTurn(prev, params.turn) : prev))
         }
-        void loadThreads()
         return
       }
       case 'item/started': {
@@ -2277,7 +2400,8 @@ function CodexPage() {
             adoptView = true
           }
         }
-        setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== threadId)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        const startedSummary = rememberLocalThread(thread)
+        setThreads((prev) => [startedSummary, ...prev.filter((t) => t.id !== threadId)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
         if (adoptView) {
           selectedIdRef.current = threadId
           setSelectedId(threadId)
@@ -2426,6 +2550,10 @@ function CodexPage() {
   }
 
   const removeActiveThreadLocally = (id) => {
+    if (typeof id === 'string' && id !== '') {
+      removedThreadIdsRef.current.add(id)
+      localThreadSummariesRef.current.delete(id)
+    }
     setThreads((prev) => prev.filter((t) => t.id !== id))
     setPinnedIds((prev) => prev.filter((x) => x !== id))
     setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
@@ -2468,7 +2596,8 @@ function CodexPage() {
       selectedIdRef.current = thread.id
       setSelectedId(thread.id)
       setActiveThread(normalized)
-      setThreads((prev) => [threadSummary(thread), ...prev.filter((t) => t.id !== thread.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      const forkedSummary = rememberLocalThread(thread)
+      setThreads((prev) => [forkedSummary, ...prev.filter((t) => t.id !== thread.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
       applyThreadResult(result)
       setPane('chat')
       forceScrollRef.current = true
@@ -2503,8 +2632,8 @@ function CodexPage() {
       if (!forked || typeof forked.id !== 'string' || forked.id === sourceThreadId) {
         throw new Error('Codex 服务端没有返回新的分叉线程。')
       }
-      setThreads((prev) => [threadSummary(forked), ...prev.filter((t) => t.id !== forked.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
-      void loadThreads()
+      const forkedSummary = rememberLocalThread(forked)
+      setThreads((prev) => [forkedSummary, ...prev.filter((t) => t.id !== forked.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
       if (selectedIdRef.current !== sourceThreadId) return
       switchDraftKey(forked.id)
       selectedIdRef.current = forked.id
@@ -2959,7 +3088,15 @@ function CodexPage() {
                   thread.model ? h('span', null, thread.model) : null,
                   thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
               h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt)))
-          })))),
+          }))),
+        !listError && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
+          loadMoreError ? h('div', { className: 'cdx-list-more-error', role: 'alert' }, `加载更多失败：${loadMoreError}`) : null,
+          threadNextCursor ? h(P.Button, {
+            variant: 'outline', size: 'sm', className: 'cdx-load-more',
+            'aria-label': threadsLoadingMore ? '正在加载更多会话' : (loadMoreError ? '重试加载更多' : '加载更多会话'),
+            disabled: threadsLoadingMore,
+            onClick: () => { void loadMoreThreads() },
+          }, threadsLoadingMore ? '加载中…' : (loadMoreError ? '重试加载更多' : '加载更多会话')) : null) : null),
       h('div', { className: 'cdx-side-foot', title: (status && status.codexHome) || '' },
         status && status.config && status.config.appServerUrl ? status.config.appServerUrl : '未配置服务地址')),
     // ---- main ----
