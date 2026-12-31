@@ -85,6 +85,8 @@ const CSS = `
 .cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
+.cdx-list-search-status { padding:6px 10px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-list-search-error { margin:4px 2px 8px; padding:8px 10px; border-radius:10px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12px; line-height:18px; overflow-wrap:anywhere; }
 .cdx-list-more { display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 4px 4px; }
 .cdx-load-more.cdx-load-more { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
 .cdx-list-more-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); text-align:center; overflow-wrap:anywhere; }
@@ -345,6 +347,7 @@ const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
 const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
+const SEARCH_DEBOUNCE_MS = 250
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
 
 function loadStoredIdList(key) {
@@ -1570,6 +1573,11 @@ function CodexPage() {
   const [collabMode, setCollabMode] = useState('default')
   const collabModeRef = useRef('default')
   const [search, setSearch] = useState('')
+  const [serverSearchResults, setServerSearchResults] = useState([])
+  const [serverSearchQuery, setServerSearchQuery] = useState('')
+  const [serverSearchLoading, setServerSearchLoading] = useState(false)
+  const [serverSearchError, setServerSearchError] = useState('')
+  const searchEpochRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [pane, setPane] = useState('list')
   const [renameOpen, setRenameOpen] = useState(false)
@@ -1600,6 +1608,7 @@ function CodexPage() {
   const textareaRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
+  const searchQuery = search.trim()
 
   const storeDraft = (key, value) => {
     if (key !== NEW_DRAFT_KEY && (typeof key !== 'string' || key === '')) return
@@ -1649,6 +1658,40 @@ function CodexPage() {
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { if (pending.length === 0) setPendingCollapsed(false) }, [pending.length])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
+  useEffect(() => {
+    const epoch = ++searchEpochRef.current
+    const query = searchQuery
+    if (query === '') {
+      setServerSearchResults([])
+      setServerSearchQuery('')
+      setServerSearchLoading(false)
+      setServerSearchError('')
+      return undefined
+    }
+    setServerSearchLoading(true)
+    setServerSearchError('')
+    const timer = setTimeout(async () => {
+      try {
+        const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', searchTerm: query })
+        if (epoch !== searchEpochRef.current) return
+        const data = Array.isArray(result && result.data) ? result.data : []
+        const removed = removedThreadIdsRef.current
+        setServerSearchResults(data.map(threadSummary).filter((t) => t.id && !removed.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        setServerSearchQuery(query)
+      } catch (error) {
+        if (epoch !== searchEpochRef.current) return
+        setServerSearchResults([])
+        setServerSearchQuery(query)
+        setServerSearchError(error instanceof Error ? error.message : String(error))
+      } finally {
+        if (epoch === searchEpochRef.current) setServerSearchLoading(false)
+      }
+    }, SEARCH_DEBOUNCE_MS)
+    return () => {
+      clearTimeout(timer)
+      if (searchEpochRef.current === epoch) searchEpochRef.current += 1
+    }
+  }, [searchQuery])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
   useEffect(() => {
@@ -2038,6 +2081,7 @@ function CodexPage() {
           localThreadSummariesRef.current.delete(id)
         }
         setThreads((prev) => prev.filter((t) => t.id !== id))
+        setServerSearchResults((prev) => prev.filter((t) => t.id !== id))
         setPinnedIds((prev) => prev.filter((x) => x !== id))
         setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
         updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
@@ -2555,6 +2599,7 @@ function CodexPage() {
       localThreadSummariesRef.current.delete(id)
     }
     setThreads((prev) => prev.filter((t) => t.id !== id))
+    setServerSearchResults((prev) => prev.filter((t) => t.id !== id))
     setPinnedIds((prev) => prev.filter((x) => x !== id))
     setHiddenToolActivityIds((prev) => prev.filter((x) => x !== id))
     updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
@@ -2868,13 +2913,23 @@ function CodexPage() {
   }, [currentModel, selectedEffort])
 
   const filteredThreads = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const query = searchQuery
+    const q = query.toLowerCase()
     if (q === '') return threads
-    return threads.filter((t) => {
+    const localMatches = threads.filter((t) => {
       const haystack = [threadTitle(t), t.preview || '', t.cwd || '', t.model || ''].join('\n').toLowerCase()
       return haystack.includes(q)
     })
-  }, [threads, search])
+    if (serverSearchQuery !== query || serverSearchError !== '' || serverSearchResults.length === 0) return localMatches
+    const byId = new Map(serverSearchResults.map((t) => [t.id, t]))
+    for (const thread of localMatches) {
+      const existing = byId.get(thread.id)
+      if (!existing || (thread.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(thread.id, thread)
+    }
+    return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError])
+  const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
+  const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
 
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
@@ -3067,8 +3122,10 @@ function CodexPage() {
         }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pending.length}`) : null),
       h('div', { className: 'cdx-list' },
         listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
-        !listError && filteredThreads.length === 0 && search.trim() !== '' ? h('div', { className: 'cdx-list-empty' }, '没有匹配的对话。') : null,
-        !listError && threads.length === 0 && search.trim() === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
+        !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
+        !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
+        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible ? h('div', { className: 'cdx-list-empty' }, searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : '没有匹配的对话。') : null,
+        !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
         groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),
           group.items.map((thread) => {
@@ -3089,7 +3146,7 @@ function CodexPage() {
                   thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
               h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt)))
           }))),
-        !listError && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
+        !listError && searchQuery === '' && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
           loadMoreError ? h('div', { className: 'cdx-list-more-error', role: 'alert' }, `加载更多失败：${loadMoreError}`) : null,
           threadNextCursor ? h(P.Button, {
             variant: 'outline', size: 'sm', className: 'cdx-load-more',
