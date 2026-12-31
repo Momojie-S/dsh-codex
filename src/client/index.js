@@ -137,6 +137,10 @@ const CSS = `
 
 /* ---------------- approvals ---------------- */
 .cdx-approvals { display:flex; flex-direction:column; gap:8px; margin-bottom:10px; max-height:50vh; overflow-y:auto; scrollbar-width:thin; }
+.cdx-approvals[hidden] { display:none; }
+.cdx-pending-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; padding:4px 6px 4px 12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; }
+.cdx-pending-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-pending-toggle.cdx-pending-toggle { flex:none; height:26px; min-height:26px; padding:0 8px; font-size:12px; gap:4px; border-radius:8px; color:var(--dsw-alias-label-secondary,#61666b); }
 .cdx-approval { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:16px; padding:12px 14px; box-shadow:0 4px 16px rgba(0,0,0,.04); min-width:0; }
 .cdx-approval-title { display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:600; line-height:20px; margin-bottom:6px; }
 .cdx-approval-icon { display:inline-flex; color:var(--dsw-alias-label-secondary,#61666b); flex:none; }
@@ -278,6 +282,7 @@ const CSS = `
   .cdx-cwd-input { height:40px; }
   .cdx-cwd-input input { font-size:16px; }
   .cdx-send.cdx-send { width:40px; height:40px; min-width:40px; }
+  .cdx-pending-toggle.cdx-pending-toggle { height:34px; min-height:34px; padding:0 10px; font-size:13px; }
   .cdx-composer-foot { display:none; }
   .cdx-approval { padding:11px 12px; }
   .cdx-approvals { max-height:52vh; }
@@ -1516,6 +1521,16 @@ function CodexPage() {
   const [showJumpToBottom, setShowJumpToBottom] = useState(false)
   const [jumpRequestSeq, setJumpRequestSeq] = useState(0)
   const [pending, setPending] = useState([])
+  const pendingRef = useRef([])
+  const updatePending = useCallback((updater) => {
+    const prev = pendingRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    if (next === prev) return prev
+    pendingRef.current = next
+    setPending(next)
+    return next
+  }, [])
+  const [pendingCollapsed, setPendingCollapsed] = useState(false)
   const [pendingSteers, setPendingSteers] = useState([])
   const pendingSteersRef = useRef([])
   const echoedSteerIdsRef = useRef(new Set())
@@ -1620,6 +1635,7 @@ function CodexPage() {
   useEffect(() => { modelsRef.current = models }, [models])
   useEffect(() => { profilesRef.current = profiles }, [profiles])
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
+  useEffect(() => { if (pending.length === 0) setPendingCollapsed(false) }, [pending.length])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
@@ -1825,15 +1841,19 @@ function CodexPage() {
       return
     }
     if (payload.type === 'server-requests') {
-      setPending(Array.isArray(payload.requests) ? payload.requests : [])
+      const requests = Array.isArray(payload.requests) ? payload.requests : []
+      updatePending(requests)
+      if (requests.length > 0) setPendingCollapsed(false)
       return
     }
     if (payload.type === 'server-request' && payload.request) {
-      setPending((prev) => prev.some((r) => r.requestId === payload.request.requestId) ? prev : [...prev, payload.request])
+      if (pendingRef.current.some((r) => r.requestId === payload.request.requestId)) return
+      updatePending((prev) => [...prev, payload.request])
+      setPendingCollapsed(false)
       return
     }
     if (payload.type === 'server-request-resolved') {
-      setPending((prev) => prev.filter((r) => r.requestId !== payload.requestId))
+      updatePending((prev) => prev.filter((r) => r.requestId !== payload.requestId))
       return
     }
     if (payload.type !== 'notification' || typeof payload.method !== 'string') return
@@ -2337,7 +2357,7 @@ function CodexPage() {
     setResponding(true)
     try {
       await postRespond({ requestId: request.requestId, result })
-      setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
+      updatePending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error))
       void refreshStatus()
@@ -2350,7 +2370,7 @@ function CodexPage() {
     setResponding(true)
     try {
       await postRespond({ requestId: request.requestId, error: { code: typeof code === 'number' ? code : -32000, message } })
-      setPending((prev) => prev.filter((r) => r.requestId !== request.requestId))
+      updatePending((prev) => prev.filter((r) => r.requestId !== request.requestId))
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error))
       void refreshStatus()
@@ -2618,7 +2638,7 @@ function CodexPage() {
     } else {
       lastScrollTopRef.current = scrollTop
     }
-  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq])
+  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed])
 
   const handleScroll = (event) => {
     const el = event.currentTarget
@@ -2995,7 +3015,18 @@ function CodexPage() {
               icon: h(P.IconCloseOutlineRegular, { size: 14 }),
               onClick: () => setAlert(''),
             })) : null,
-          pending.length > 0 ? h('div', { className: 'cdx-approvals' },
+          pending.length > 0 ? h('div', { className: 'cdx-pending-header' },
+            h('span', { className: 'cdx-pending-title', 'aria-live': 'polite' }, `待处理请求 ${pending.length}`),
+            h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-pending-toggle',
+              'aria-expanded': !pendingCollapsed,
+              'aria-controls': 'cdx-pending-list',
+              'aria-label': pendingCollapsed ? '展开待处理请求' : '收起待处理请求',
+              title: pendingCollapsed ? '展开待处理请求' : '收起待处理请求',
+              icon: h(pendingCollapsed ? P.IconChevronDownOutlineRegular : P.IconChevronUpOutlineRegular, { size: 14 }),
+              onClick: () => setPendingCollapsed((value) => !value),
+            }, pendingCollapsed ? '展开' : '收起')) : null,
+          pending.length > 0 ? h('div', { className: 'cdx-approvals', id: 'cdx-pending-list', hidden: pendingCollapsed },
             pending.map((request) => h(ServerRequestCard, {
               key: request.requestId,
               request,
