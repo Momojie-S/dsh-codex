@@ -218,13 +218,14 @@ export function apply(ctx: Context, config: Config): void {
     } catch (error) {
       audit?.received()
       audit?.finish(classifyInterruptFailure(error))
-      const typed = error as Error & { code?: unknown; data?: unknown }
+      const typed = error as Error & { code?: unknown; data?: unknown; codexErrorInfo?: unknown }
       sendJson(res, 200, {
         ok: false,
         error: {
           message: errorText(error),
           ...(typed.code !== undefined ? { code: typed.code } : {}),
           ...(typed.data !== undefined ? { data: typed.data } : {}),
+          ...(typed.codexErrorInfo !== undefined ? { codexErrorInfo: typed.codexErrorInfo } : {}),
         },
       })
     } finally {

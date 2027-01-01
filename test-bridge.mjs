@@ -70,8 +70,22 @@ test('CodexBridge: handshake, request/response, notifications, server requests a
 
     const errorPending = bridge.request('thread/read', { threadId: 'missing' })
     const errorRequest = socket.sent[socket.sent.length - 1]
-    socket.deliver({ id: errorRequest.id, error: { code: -32000, message: 'not found' } })
-    await assert.rejects(errorPending, /not found/)
+    socket.deliver({
+      id: errorRequest.id,
+      error: {
+        code: -32000,
+        message: 'not found',
+        data: { codexErrorInfo: 'usageLimitExceeded' },
+        codexErrorInfo: 'rateLimitExceeded',
+      },
+    })
+    await assert.rejects(errorPending, (error) => {
+      assert.match(error.message, /not found/)
+      assert.equal(error.code, -32000)
+      assert.deepEqual({ ...error.data }, { codexErrorInfo: 'usageLimitExceeded' })
+      assert.equal(error.codexErrorInfo, 'rateLimitExceeded')
+      return true
+    })
 
     socket.deliver({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'turn1' } } })
     const notification = events.find((event) => event.type === 'notification' && event.method === 'turn/started')

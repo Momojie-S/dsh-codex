@@ -394,10 +394,12 @@ export class CodexBridge {
       this.pending.delete(id)
       clearTimeout(entry.timer)
       if (record.error !== undefined && record.error !== null) {
-        const rpcError = record.error as { code?: unknown; message?: unknown; data?: unknown }
+        const rpcError = record.error as { code?: unknown; message?: unknown; data?: unknown; codexErrorInfo?: unknown }
         const error = new Error(typeof rpcError.message === 'string' ? rpcError.message : `Codex 请求失败：${entry.method}`)
-        ;(error as Error & { code?: unknown; data?: unknown }).code = rpcError.code
-        ;(error as Error & { code?: unknown; data?: unknown }).data = rpcError.data
+        const typedError = error as Error & { code?: unknown; data?: unknown; codexErrorInfo?: unknown }
+        typedError.code = rpcError.code
+        typedError.data = rpcError.data
+        typedError.codexErrorInfo = rpcError.codexErrorInfo
         entry.reject(error)
       } else {
         entry.resolve(record.result)

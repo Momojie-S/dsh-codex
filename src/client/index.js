@@ -106,6 +106,9 @@ const CSS = `
 .cdx-model-badge.cdx-model-badge { flex:none; }
 .cdx-header-right { flex:none; display:flex; align-items:center; gap:4px; }
 .cdx-conn { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); white-space:nowrap; }
+.cdx-usage-limit { display:flex; flex-direction:column; gap:2px; margin-top:8px; padding:8px 12px; border:0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary,#b45309) 40%, transparent); border-radius:10px; background:var(--dsw-alias-state-warn-tertiary,#fef3c7); color:var(--dsw-alias-state-warn-label,#8a4b08); font-size:12px; line-height:18px; min-width:0; overflow-wrap:anywhere; }
+.cdx-usage-limit-title { font-weight:600; color:var(--dsw-alias-state-warn-label,#8a4b08); }
+.cdx-usage-limit-detail { color:var(--dsw-alias-state-warn-label,#8a4b08); }
 .cdx-tabs { display:flex; align-items:center; gap:32px; margin-top:10px; padding-left:8px; height:25px; }
 .cdx-tab { position:relative; padding:10px 10px 9px; margin:-10px -10px 0; font-size:13px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); }
 .cdx-tab.active { color:var(--dsw-alias-state-business-primary,#4176e6); }
@@ -308,6 +311,7 @@ const CSS = `
   .cdx-back-btn.cdx-back-btn { display:inline-flex; width:40px; height:40px; min-width:40px; padding:0; }
   .cdx-title { font-size:15px; line-height:22px; }
   .cdx-conn-label { display:none; }
+  .cdx-usage-limit { margin-top:6px; padding:7px 10px; font-size:12px; line-height:17px; }
   .cdx-tabs { margin-top:6px; padding-left:6px; height:24px; }
   .cdx-scroll { padding:12px 12px 8px; }
   .cdx-column { padding-bottom:8px; }
@@ -398,7 +402,13 @@ async function rpc(method, params, audit) {
   if (!body || body.ok !== true) {
     const err = body && body.error
     const message = typeof err === 'string' ? err : (err && typeof err.message === 'string' ? err.message : 'Codex 请求失败')
-    throw new Error(message)
+    const failure = new Error(message)
+    if (err && typeof err === 'object') {
+      if (err.code !== undefined) failure.code = err.code
+      if (err.data !== undefined) failure.data = err.data
+      if (err.codexErrorInfo !== undefined) failure.codexErrorInfo = err.codexErrorInfo
+    }
+    throw failure
   }
   return body.result
 }
@@ -430,6 +440,111 @@ const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
 const SEARCH_DEBOUNCE_MS = 250
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
+
+const USAGE_LIMIT_STORAGE_KEY = 'dsh-codex-usage-limit-v1'
+const USAGE_LIMIT_REFRESH_MS = 30000
+const USAGE_LIMIT_LEGACY_PATTERN = /\b(?:you(?:'|’)ve|you have) hit your usage limit\b|\busage limit (?:has been )?(?:reached|exceeded)\b|\binsufficient_quota\b/i
+
+function validUsageReset(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 8640000000000 ? value : null
+}
+
+function normalizeStoredUsageLimit(saved) {
+  if (!saved || typeof saved !== 'object') return null
+  const accountId = typeof saved.accountId === 'string' ? saved.accountId : null
+  const warning = saved.warning
+  if (warning !== null && (!warning || typeof warning !== 'object')) return null
+  return {
+    accountId,
+    warning: warning ? {
+      limitName: typeof warning.limitName === 'string' ? warning.limitName.slice(0, 300) : '',
+      resetsAt: validUsageReset(warning.resetsAt),
+    } : null,
+  }
+}
+
+function loadStoredUsageLimit() {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(USAGE_LIMIT_STORAGE_KEY)
+    if (!raw) return null
+    return normalizeStoredUsageLimit(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+function classifyUsageLimitError(error) {
+  if (!error || typeof error !== 'object') return { exhausted: false, refresh: false }
+  const info = error.codexErrorInfo || (error.data && typeof error.data === 'object' ? error.data.codexErrorInfo : undefined)
+  const message = typeof error.message === 'string' ? error.message : ''
+  // 普通限流、上下文超限和会话预算不是账户用量耗尽；旧版后端可能只返回文案。
+  const exhausted = info === 'usageLimitExceeded' || (!info && USAGE_LIMIT_LEGACY_PATTERN.test(message))
+  return { exhausted, refresh: exhausted || info === 'rateLimitExceeded' }
+}
+
+function applyUsageLimitsSnapshot(current, result) {
+  const base = current && typeof current === 'object' ? current : { accountId: null, warning: null }
+  let accountId = typeof base.accountId === 'string' ? base.accountId : null
+  let warning = base.warning && typeof base.warning === 'object' ? base.warning : null
+  if (!result || typeof result !== 'object') return { accountId, warning }
+  const nextAccountId = typeof result.accountId === 'string' ? result.accountId : null
+  if (nextAccountId) {
+    const changed = accountId && accountId !== nextAccountId
+    accountId = nextAccountId
+    if (changed) warning = null
+  }
+  // 只有后端明确允许普通用量才能清除告警；稀疏快照、取整百分比和已过的重置时间都不算恢复。
+  if (result.ordinaryUsageAllowed === true) return { accountId, warning: null }
+  const byId = result.rateLimitsByLimitId && typeof result.rateLimitsByLimitId === 'object' && !Array.isArray(result.rateLimitsByLimitId)
+    ? Object.values(result.rateLimitsByLimitId)
+    : []
+  const buckets = [result.rateLimits, ...byId].filter((bucket) => bucket && typeof bucket === 'object')
+  const exhausted = buckets.filter((bucket) => bucket.rateLimitReachedType
+    || bucket.spendControlReached === true
+    || (bucket.individualLimit && bucket.individualLimit.remainingPercent === 0)
+    || [bucket.primary, bucket.secondary].some((windowInfo) => windowInfo && windowInfo.usedPercent >= 100))
+  if (result.ordinaryUsageAllowed !== false && exhausted.length === 0) return { accountId, warning }
+  const resets = []
+  for (const bucket of exhausted) {
+    for (const windowInfo of [bucket.primary, bucket.secondary]) {
+      if (windowInfo && windowInfo.usedPercent >= 100) resets.push(windowInfo.resetsAt)
+    }
+    if (bucket.individualLimit && bucket.individualLimit.remainingPercent === 0) resets.push(bucket.individualLimit.resetsAt)
+  }
+  const validResets = resets.map(validUsageReset).filter(Boolean)
+  const names = [...new Set(exhausted.map((bucket) => bucket.limitName).filter((name) => typeof name === 'string' && name))]
+  warning = {
+    limitName: names.join(', ').slice(0, 300),
+    resetsAt: validResets.length ? Math.max(...validResets) : warning && warning.resetsAt ? warning.resetsAt : null,
+  }
+  return { accountId, warning }
+}
+
+function defaultUsageResetFormatter(resetsAt) {
+  const date = new Date(resetsAt * 1000)
+  try {
+    return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  } catch {
+    return date.toLocaleString()
+  }
+}
+
+function usageLimitWarningText(warning, now = Date.now(), formatReset = defaultUsageResetFormatter) {
+  const limitName = warning && typeof warning.limitName === 'string' ? warning.limitName : ''
+  const parts = [limitName ? `${limitName}。` : '部分请求可能暂时不可用。']
+  if (warning && warning.resetsAt) {
+    if (warning.resetsAt * 1000 > now) {
+      const formatted = formatReset(warning.resetsAt)
+      parts.push(formatted ? `预计重置时间：${formatted}。` : '重置时间待确认。')
+    } else {
+      parts.push('重置时间已过，正在等待用量恢复确认。')
+    }
+  }
+  parts.push('可用性会自动检查。')
+  return parts.join('')
+}
+
 function createMessageTimeFormatter(options) {
   try {
     return typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
@@ -2517,7 +2632,127 @@ function CodexPage() {
   const activeTurnRevisionsRef = useRef(new Map())
   const turnModelRequestsRef = useRef(new Set())
   const [, setTurnModelsVersion] = useState(0)
+  const initialUsageRef = useRef(null)
+  if (initialUsageRef.current === null) {
+    initialUsageRef.current = loadStoredUsageLimit() || { accountId: null, warning: null }
+  }
+  const [usageLimitWarning, setUsageLimitWarning] = useState(initialUsageRef.current.warning)
+  const usageLimitWarningRef = useRef(initialUsageRef.current.warning)
+  const usageAccountIdRef = useRef(initialUsageRef.current.accountId)
+  const usageRevisionRef = useRef(0)
+  const usageConnectionEpochRef = useRef(0)
+  const usageRequestRef = useRef(null)
+  const usageRefreshTimerRef = useRef(null)
+  const usageMountedRef = useRef(true)
+  const usageRefreshRef = useRef(() => {})
   const searchQuery = search.trim()
+
+  const saveUsageLimitState = () => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(USAGE_LIMIT_STORAGE_KEY, JSON.stringify({
+          accountId: usageAccountIdRef.current,
+          warning: usageLimitWarningRef.current,
+        }))
+      }
+    } catch { /* 浏览器存储不可用时仍保留当前标签页告警 */ }
+  }
+
+  const setUsageLimitState = (warning, forceRevision = false) => {
+    if (forceRevision || JSON.stringify(warning) !== JSON.stringify(usageLimitWarningRef.current)) {
+      usageRevisionRef.current += 1
+    }
+    usageLimitWarningRef.current = warning
+    setUsageLimitWarning(warning)
+    saveUsageLimitState()
+  }
+
+  const syncUsageLimitFromStorage = () => {
+    const stored = loadStoredUsageLimit()
+    if (!stored) return
+    if (usageAccountIdRef.current && stored.accountId !== usageAccountIdRef.current) return
+    usageAccountIdRef.current = stored.accountId
+    usageRevisionRef.current += 1
+    usageLimitWarningRef.current = stored.warning
+    setUsageLimitWarning(stored.warning)
+  }
+
+  const applyUsageLimitsResult = (result) => {
+    const rec = asRecord(result)
+    if (!rec) return
+    const previousAccountId = usageAccountIdRef.current
+    const next = applyUsageLimitsSnapshot({
+      accountId: previousAccountId,
+      warning: usageLimitWarningRef.current,
+    }, rec)
+    const accountChanged = next.accountId !== previousAccountId
+    usageAccountIdRef.current = next.accountId
+    setUsageLimitState(next.warning, accountChanged)
+  }
+
+  const scheduleUsageLimitsRefresh = (delay = USAGE_LIMIT_REFRESH_MS) => {
+    if (usageRefreshTimerRef.current !== null) {
+      clearTimeout(usageRefreshTimerRef.current)
+      usageRefreshTimerRef.current = null
+    }
+    if (!usageMountedRef.current) return
+    const current = statusRef.current
+    if (!current || !current.connected) return
+    const scheduledEpoch = usageConnectionEpochRef.current
+    usageRefreshTimerRef.current = setTimeout(() => {
+      usageRefreshTimerRef.current = null
+      if (!usageMountedRef.current || scheduledEpoch !== usageConnectionEpochRef.current) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        scheduleUsageLimitsRefresh()
+        return
+      }
+      void refreshUsageLimits()
+    }, delay)
+  }
+
+  const refreshUsageLimits = () => {
+    const current = statusRef.current
+    if (!usageMountedRef.current || !current || !current.connected) return Promise.resolve()
+    const existingRequest = usageRequestRef.current
+    if (existingRequest && existingRequest.epoch === usageConnectionEpochRef.current) return existingRequest.promise
+    if (usageRefreshTimerRef.current !== null) {
+      clearTimeout(usageRefreshTimerRef.current)
+      usageRefreshTimerRef.current = null
+    }
+    const request = { epoch: usageConnectionEpochRef.current, revision: usageRevisionRef.current, promise: null }
+    usageRequestRef.current = request
+    let superseded = false
+    request.promise = rpc('account/rateLimits/read', { excludeResetCreditDetails: true })
+      .then((result) => {
+        if (!usageMountedRef.current || usageRequestRef.current !== request) return
+        if (request.epoch !== usageConnectionEpochRef.current) return
+        superseded = request.revision !== usageRevisionRef.current
+        if (!superseded) applyUsageLimitsResult(result)
+      })
+      .catch(() => {
+        // 用量查询失败不打断聊天，也不清除已知告警；期间若有新变化，失败后立即复查。
+        if (!usageMountedRef.current || usageRequestRef.current !== request) return
+        superseded = request.revision !== usageRevisionRef.current || request.epoch !== usageConnectionEpochRef.current
+      })
+      .finally(() => {
+        if (!usageMountedRef.current || usageRequestRef.current !== request) return
+        usageRequestRef.current = null
+        if (request.epoch !== usageConnectionEpochRef.current) return
+        scheduleUsageLimitsRefresh(superseded ? 0 : USAGE_LIMIT_REFRESH_MS)
+      })
+    return request.promise
+  }
+
+  const observeUsageLimitError = (error) => {
+    const verdict = classifyUsageLimitError(error)
+    if (verdict.exhausted) {
+      setUsageLimitState(usageLimitWarningRef.current || { limitName: '', resetsAt: null }, true)
+    }
+    if (verdict.refresh) void refreshUsageLimits()
+    return verdict.exhausted
+  }
+
+  usageRefreshRef.current = refreshUsageLimits
 
   const storeDraft = (key, value) => {
     if (key !== NEW_DRAFT_KEY && (typeof key !== 'string' || key === '')) return
@@ -2620,9 +2855,28 @@ function CodexPage() {
       if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
       if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
       if (event.key === CHAT_PREFS_STORAGE_KEY || event.key === null) chatPrefsRef.current = loadChatPrefs()
+      if (event.key === USAGE_LIMIT_STORAGE_KEY || event.key === null) syncUsageLimitFromStorage()
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
+  }, [])
+  useEffect(() => {
+    usageMountedRef.current = true
+    const refreshWhenVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void usageRefreshRef.current()
+    }
+    window.addEventListener('focus', refreshWhenVisible)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      window.removeEventListener('focus', refreshWhenVisible)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      usageMountedRef.current = false
+      if (usageRefreshTimerRef.current !== null) {
+        clearTimeout(usageRefreshTimerRef.current)
+        usageRefreshTimerRef.current = null
+      }
+    }
   }, [])
   useEffect(() => {
     copyMountedRef.current = true
@@ -2933,14 +3187,21 @@ function CodexPage() {
     const merged = next && next.config === undefined && previous && previous.config
       ? { ...previous, ...next, config: previous.config, plugin: next.plugin ?? previous.plugin }
       : next
+    const previousIdentity = previous ? `${Boolean(previous.connected)}:${previous.lastConnectedAt ?? 'null'}` : ''
+    const nextIdentity = merged ? `${Boolean(merged.connected)}:${merged.lastConnectedAt ?? 'null'}` : ''
+    const connectionChanged = previousIdentity !== nextIdentity
+    if (connectionChanged) usageConnectionEpochRef.current += 1
     statusRef.current = merged
     setStatus(merged)
-    if (merged && merged.connected && !(previous && previous.connected)) {
+    const wasConnected = Boolean(previous && previous.connected)
+    const isConnected = Boolean(merged && merged.connected)
+    if (isConnected && !wasConnected) {
       void loadModels()
       void loadThreads()
       const id = selectedIdRef.current
       if (id) void refreshActive(id)
     }
+    if (isConnected && connectionChanged) void usageRefreshRef.current()
   }, [loadModels, loadThreads, refreshActive])
 
   const refreshStatus = useCallback(async () => {
@@ -3058,6 +3319,19 @@ function CodexPage() {
       return true
     }
     switch (method) {
+      case 'account/rateLimits/updated':
+        applyUsageLimitsResult(params)
+        if (usageLimitWarningRef.current) void refreshUsageLimits()
+        return
+      case 'account/updated':
+        // 套餐变更也走这个事件且不携带账号标识；保留告警直到新的读取确认恢复或切换账号。
+        usageRevisionRef.current += 1
+        if (params.authMode === null) {
+          usageAccountIdRef.current = null
+          setUsageLimitState(null)
+        }
+        void refreshUsageLimits()
+        return
       case 'thread/started':
         if (params.thread) {
           rememberLocalThread(params.thread)
@@ -3134,6 +3408,7 @@ function CodexPage() {
         return
       }
       case 'turn/completed': {
+        if (params.turn) observeUsageLimitError(params.turn.error)
         if (typeof params.threadId === 'string' && params.threadId !== '') {
           const completedThreadId = params.threadId
           const completedTurnId = params.turn && typeof params.turn.id === 'string' ? params.turn.id : ''
@@ -3310,6 +3585,7 @@ function CodexPage() {
       case 'error': {
         const error = asRecord(params.error)
         const message = error && typeof error.message === 'string' ? error.message : 'Codex 运行出错'
+        observeUsageLimitError(error || params)
         setAlert(params.willRetry ? `Codex 出错（正在重试）：${message}` : message)
         return
       }
@@ -3387,6 +3663,7 @@ function CodexPage() {
         }
       }
     } catch (error) {
+      observeUsageLimitError(error)
       if (selectedIdRef.current === id) setAlert(error instanceof Error ? error.message : String(error))
     } finally {
       if (selectedIdRef.current === id) setLoadingThread(false)
@@ -3561,6 +3838,7 @@ function CodexPage() {
         }
       }
     } catch (error) {
+      observeUsageLimitError(error)
       const message = error instanceof Error ? error.message : String(error)
       if (steeringId) {
         const stillPending = pendingSteersRef.current.some((p) => p.id === steeringId)
@@ -4294,6 +4572,9 @@ function CodexPage() {
               onArchive: () => { void archiveThread() },
               onDelete: () => setDeleteOpen(true),
             }) : null)),
+        usageLimitWarning ? h('div', { className: 'cdx-usage-limit', role: 'alert', 'aria-atomic': 'true' },
+          h('strong', { className: 'cdx-usage-limit-title' }, '已达到用量上限'),
+          h('span', { className: 'cdx-usage-limit-detail' }, usageLimitWarningText(usageLimitWarning))) : null,
         h('div', { className: 'cdx-tabs' }, h('span', { className: 'cdx-tab active' }, '对话'))),
       h('div', { className: 'cdx-scroll', id: 'cdx-message-scroll', ref: scrollRef, onScroll: handleScroll },
         h('div', { className: 'cdx-column' },
