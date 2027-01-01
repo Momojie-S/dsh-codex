@@ -299,6 +299,7 @@ const CSS = `
 .cdx-catalog-retry.cdx-catalog-retry { flex:none; height:24px; min-height:24px; padding:0 8px; color:inherit; font-size:12px; }
 .cdx-composer { display:flex; flex-direction:column; min-height:98px; padding:8px 0 0; border-radius:28px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 0 0 0.5px rgba(0,0,0,.1),0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03); min-width:0; }
 .cdx-textarea { width:100%; min-height:36px; max-height:200px; margin:0; padding:4px 20px 0; border:none; outline:none; resize:none; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-y:auto; }
+.cdx-composer.drop-target { background:color-mix(in srgb, var(--dsw-alias-state-success-primary,#16a34a) 6%, var(--dsw-alias-bg-layer-1,#fff)); box-shadow:0 0 0 1px var(--dsw-alias-state-success-primary,#16a34a), 0 4px 16px rgba(0,0,0,.03), 0 0 24px rgba(0,0,0,.03); }
 .cdx-textarea::placeholder { color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-attachments { display:flex; flex-wrap:wrap; gap:6px; padding:2px 18px 6px; min-width:0; }
 .cdx-attachment { display:inline-flex; align-items:center; gap:8px; min-width:0; max-width:100%; padding:4px 4px 4px 6px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-2,#f5f6f7); color:var(--dsw-alias-label-primary,#0f1115); font-size:12px; line-height:18px; }
@@ -1867,6 +1868,62 @@ function buildAttachmentInput(text, attachments) {
   return input
 }
 
+function filesFromTransfer(transfer) {
+  if (!transfer) return []
+  const files = []
+  try {
+    const list = transfer.files
+    if (list && typeof list.length === 'number') {
+      for (let index = 0; index < list.length; index += 1) {
+        const file = list[index]
+        if (file) files.push(file)
+      }
+    }
+  } catch { /* 非法 files 列表按空处理 */ }
+  if (files.length === 0) {
+    try {
+      const items = transfer.items
+      if (items && typeof items.length === 'number') {
+        for (let index = 0; index < items.length; index += 1) {
+          try {
+            const item = items[index]
+            if (!item || item.kind !== 'file' || typeof item.getAsFile !== 'function') continue
+            const file = item.getAsFile()
+            if (file) files.push(file)
+          } catch { /* 单个畸形 item 不影响其余文件 */ }
+        }
+      }
+    } catch { /* 非法 items 列表按空处理 */ }
+  }
+  return files
+}
+
+function transferHasFiles(transfer) {
+  if (!transfer) return false
+  try {
+    const files = transfer.files
+    if (files && typeof files.length === 'number' && files.length > 0) return true
+  } catch { /* 继续检查 types/items */ }
+  try {
+    const types = transfer.types
+    if (types && typeof types.length === 'number') {
+      for (let index = 0; index < types.length; index += 1) {
+        if (types[index] === 'Files') return true
+      }
+    }
+  } catch { /* 继续检查 items */ }
+  try {
+    const items = transfer.items
+    if (items && typeof items.length === 'number') {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]
+        if (item && item.kind === 'file') return true
+      }
+    }
+  } catch { /* 非法 items 按无文件处理 */ }
+  return false
+}
+
 function normalizeUploadedAttachment(value) {
   const rec = asRecord(value)
   if (!rec || rec.image !== true) return null
@@ -3389,6 +3446,7 @@ function CodexPage() {
   const attachmentsRef = useRef([])
   const attachmentDraftsRef = useRef(new Map())
   const [uploadingAttachment, setUploadingAttachment] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
   const promptHistoriesRef = useRef(new Map())
   const promptNavRef = useRef({ index: null, draft: '' })
@@ -4919,6 +4977,49 @@ function CodexPage() {
     if (files.length > 0) void uploadAttachmentFiles(files)
   }
 
+  const attachmentsBlocked = () => busy || uploadingAttachment || forkingResponse !== null || forkingResponseRef.current !== null
+
+  const handlePromptPaste = (event) => {
+    const files = filesFromTransfer(event && event.clipboardData)
+    if (files.length === 0) return
+    event.preventDefault()
+    void uploadAttachmentFiles(files)
+  }
+
+  const handleComposerDragEnter = (event) => {
+    if (!transferHasFiles(event && event.dataTransfer)) return
+    event.preventDefault()
+    if (attachmentsBlocked()) return
+    setDragActive(true)
+  }
+
+  const handleComposerDragOver = (event) => {
+    if (!transferHasFiles(event && event.dataTransfer)) return
+    event.preventDefault()
+    if (event.dataTransfer) {
+      try { event.dataTransfer.dropEffect = 'copy' } catch { /* 部分合成事件禁止写入 dropEffect */ }
+    }
+    if (attachmentsBlocked()) return
+    setDragActive(true)
+  }
+
+  const handleComposerDragLeave = (event) => {
+    const current = event && event.currentTarget
+    const related = event && event.relatedTarget
+    try {
+      if (current && related && typeof current.contains === 'function' && current.contains(related)) return
+    } catch { /* 非节点 relatedTarget 按离开组件处理 */ }
+    setDragActive(false)
+  }
+
+  const handleComposerDrop = (event) => {
+    if (!transferHasFiles(event && event.dataTransfer)) return
+    event.preventDefault()
+    setDragActive(false)
+    const files = filesFromTransfer(event.dataTransfer)
+    if (files.length > 0) void uploadAttachmentFiles(files)
+  }
+
   const removeAttachment = (path) => {
     setComposerAttachments(attachmentsRef.current.filter((attachment) => attachment.path !== path))
   }
@@ -6289,7 +6390,13 @@ function CodexPage() {
               onError: rejectRequest,
               thread: activeThread,
             }))) : null,
-          h('div', { className: 'cdx-composer' },
+          h('div', {
+            className: `cdx-composer${dragActive && !busy && !uploadingAttachment && forkingResponse === null ? ' drop-target' : ''}`,
+            onDragEnter: handleComposerDragEnter,
+            onDragOver: handleComposerDragOver,
+            onDragLeave: handleComposerDragLeave,
+            onDrop: handleComposerDrop,
+          },
             h('input', {
               className: 'cdx-file-input',
               ref: fileInputRef,
@@ -6330,6 +6437,7 @@ function CodexPage() {
                 resetPromptHistoryNavigation()
                 storeDraft(draftKeyRef.current, event.target.value)
               },
+              onPaste: handlePromptPaste,
               onKeyDown: (event) => {
                 if (navigatePromptHistory(event)) return
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

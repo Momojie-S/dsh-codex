@@ -16,6 +16,7 @@ globalThis.__attachmentApi = {
   ATTACHED_IMAGE_ONLY_PROMPT, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES,
   formatAttachmentSize, isImageAttachmentFile, localImagePaths, userMessagePresentation,
   buildAttachmentInput, normalizeUploadedAttachment, steerContentKey, mergeAttachments,
+  filesFromTransfer, transferHasFiles,
 }
 `
 const context = {
@@ -159,6 +160,57 @@ test('client mergeAttachments: dedupes by path while preserving current then inc
   assert.deepEqual(plain(api.mergeAttachments([first], [updated, second, null, { path: '' }])), [first, second])
   assert.deepEqual(plain(api.mergeAttachments(null, [first])), [first])
   assert.deepEqual(plain(api.mergeAttachments([first], null)), [first])
+})
+
+test('client filesFromTransfer: reads file lists and falls back to file items for clipboard/drop data', () => {
+  const a = { name: 'a.png' }
+  const b = { name: 'b.png' }
+  const c = { name: 'c.png' }
+  assert.deepEqual(plain(api.filesFromTransfer(null)), [])
+  assert.deepEqual(plain(api.filesFromTransfer({ files: [a, null, b] })), [a, b])
+  assert.deepEqual(plain(api.filesFromTransfer({
+    files: [],
+    items: [
+      { kind: 'string', getAsFile() { return a } },
+      { kind: 'file', getAsFile() { return b } },
+      { kind: 'file', getAsFile() { return null } },
+      { kind: 'file', getAsFile() { return c } },
+      null,
+    ],
+  })), [b, c])
+  assert.deepEqual(plain(api.filesFromTransfer({
+    files: [],
+    items: [
+      { kind: 'file', getAsFile() { throw new Error('broken') } },
+      { kind: 'file', getAsFile() { return a } },
+      { kind: 'file', getAsFile() { return b } },
+      { kind: 'file', getAsFile() { throw new Error('broken') } },
+    ],
+  })), [a, b])
+  assert.deepEqual(plain(api.filesFromTransfer({
+    files: [],
+    items: [{ kind: 'file', getAsFile: 'not-a-function' }, { kind: 'file', getAsFile() { return a } }],
+  })), [a])
+  assert.deepEqual(plain(api.filesFromTransfer({
+    get files() { throw new Error('broken') },
+    items: [{ kind: 'file', getAsFile() { return a } }],
+  })), [a])
+  assert.deepEqual(plain(api.filesFromTransfer({ files: [], get items() { throw new Error('broken') } })), [])
+  assert.deepEqual(plain(api.filesFromTransfer({ get files() { throw new Error('broken') } })), [])
+})
+
+test('client transferHasFiles: detects drag/drop file payloads but ignores plain text transfers', () => {
+  assert.equal(api.transferHasFiles(null), false)
+  assert.equal(api.transferHasFiles({ files: [{ name: 'a.png' }], types: [] }), true)
+  assert.equal(api.transferHasFiles({ files: [], types: ['text/plain', 'Files'] }), true)
+  assert.equal(api.transferHasFiles({ files: [], types: ['text/plain'] }), false)
+  assert.equal(api.transferHasFiles({ files: [], items: [{ kind: 'file' }] }), true)
+  assert.equal(api.transferHasFiles({ files: [], items: [{ kind: 'string' }] }), false)
+  assert.equal(api.transferHasFiles({ get files() { throw new Error('broken') } }), false)
+  assert.equal(api.transferHasFiles({ get files() { throw new Error('broken') }, types: ['Files'] }), true)
+  assert.equal(api.transferHasFiles({ get files() { throw new Error('broken') }, get types() { throw new Error('broken') }, items: [{ kind: 'file' }] }), true)
+  assert.equal(api.transferHasFiles({ get types() { throw new Error('broken') }, items: [{ kind: 'string' }] }), false)
+  assert.equal(api.transferHasFiles({ files: [], get types() { throw new Error('broken') }, get items() { throw new Error('broken') } }), false)
 })
 
 test('client steerContentKey: compares text and localImage inputs while ignoring unrelated fields', () => {
