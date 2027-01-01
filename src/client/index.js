@@ -349,6 +349,7 @@ const CSS = `
 .cdx-picker-chevron.open { transform:rotate(180deg); }
 .cdx-settings-btn.cdx-settings-btn { flex:none; height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; color:var(--dsw-alias-label-secondary,#61666b); }
 .cdx-settings-btn.active.cdx-settings-btn { color:var(--dsw-alias-state-business-primary,#4176e6); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); box-shadow:inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); }
+.cdx-settings-refresh-models.cdx-settings-refresh-models { min-width:112px; justify-content:center; }
 .cdx-settings-dialog.cdx-settings-dialog { max-height:100%; }
 .cdx-settings-content.cdx-settings-content { min-height:0; overflow:hidden; }
 .cdx-settings-content.cdx-settings-content > :last-child { flex:1 1 auto; min-height:0; overflow-y:auto; }
@@ -1440,6 +1441,16 @@ function catalogMenuSummaryText(status, count) {
     return modelCount > 0 ? `模型目录刷新失败，保留上次 ${modelCount} 个模型` : '模型目录刷新失败，暂无可用模型'
   }
   return modelCount > 0 ? `共 ${modelCount} 个模型` : '模型目录为空'
+}
+
+function catalogRefreshButtonState(status) {
+  const loading = Boolean(status && typeof status === 'object' && status.phase === 'loading')
+  return {
+    loading,
+    disabled: loading,
+    busy: loading,
+    text: loading ? '刷新中…' : '刷新模型目录',
+  }
 }
 
 const UNAVAILABLE_MODEL_SUFFIX = '（不可用）'
@@ -7880,6 +7891,7 @@ function CodexPage() {
   const selectedTitleForHeader = selectedSummaryForTitle ? threadTitle(selectedSummaryForTitle) : ''
   const title = activeThread ? threadTitle(activeThread) : (selectedId ? (selectedTitleForHeader || (loadingThread ? '加载中…' : '新对话')) : '新对话')
   const catalogNotice = catalogRefreshNotice(catalogStatus)
+  const catalogRefresh = catalogRefreshButtonState(catalogStatus)
   const settingsThreadId = selectedId || ''
   const settingsActiveTurnId = settingsThreadId ? (activeTurnIdsRef.current.get(settingsThreadId) || '') : ''
   const activeTurnStatus = activeTurnModelStatus({
@@ -8708,6 +8720,19 @@ function CodexPage() {
         title: activeTurnStatus.text,
         'aria-label': `当前回合：${activeTurnStatus.text}`,
       }, activeTurnStatus.text)),
+      h(SettingsRow, {
+        key: 'modelCatalog',
+        title: '模型目录',
+        description: catalogMenuSummaryText(catalogStatus, Array.isArray(models) ? models.length : 0),
+      }, h(P.Button, {
+        variant: 'ghost', size: 'sm', className: 'cdx-settings-refresh-models',
+        icon: h(P.IconRefreshOutlineRegular, { size: 15 }),
+        'aria-label': '刷新模型目录',
+        'aria-busy': catalogRefresh.busy ? 'true' : undefined,
+        title: '重新加载模型目录',
+        disabled: catalogRefresh.disabled,
+        onClick: () => { void loadModels() },
+      }, catalogRefresh.text)),
       permissionOptions.length > 0 ? h(SettingsRow, {
         key: 'permission', title: '权限模式', description: '决定 Codex 可读取、修改文件或执行命令的范围。',
       }, h(MenuPicker, {
