@@ -9,7 +9,7 @@ const start = source.indexOf('function workspaceParentKey(')
 const end = source.indexOf('function workspaceMenuOptionLabel(', start)
 assert.ok(start >= 0 && end > start, 'workspace tree helper block must exist in client source')
 const snippet = source.slice(start, end) + `
-globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems, workspaceSearchOptions, workspaceAncestorIds }
+globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems, workspaceSiblingKeys, workspaceSearchOptions, workspaceAncestorIds }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-workspace-tree-helpers.js' })
@@ -177,6 +177,25 @@ test('workspaceTreeItems: keeps unrelated prefixes flat, supports roots and igno
   ])), [{ id: 'C:/work', label: 'first', depth: 0, parentId: '', hasChildren: false, expanded: true }])
   assert.deepEqual(plain(api.workspaceTreeItems(null)), [])
   assert.deepEqual(plain(api.workspaceTreeItems(undefined)), [])
+})
+
+test('workspaceSiblingKeys: returns visible same-parent siblings in tree order only', () => {
+  const options = [
+    { id: 'D:/work/a', label: 'a' },
+    { id: 'D:/work/a/deep', label: 'deep' },
+    { id: 'D:/work/b', label: 'b' },
+    { id: 'D:/work/a/other', label: 'other' },
+    { id: 'D:/work', label: 'work' },
+  ]
+  const tree = api.workspaceTreeItems(options)
+  assert.deepEqual(plain(api.workspaceSiblingKeys(tree, 'D:/work/a')), ['D:/work/a', 'D:/work/b'])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(tree, 'D:/work/a/deep')), ['D:/work/a/deep', 'D:/work/a/other'])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(tree, 'D:/work')), ['D:/work'])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(tree, 'D:/work/missing')), [])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(null, 'D:/work/a')), [])
+  const collapsed = api.workspaceTreeItems(options, ['D:/work'])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(collapsed, 'D:/work')), ['D:/work'])
+  assert.deepEqual(plain(api.workspaceSiblingKeys(collapsed, 'D:/work/a')), [])
 })
 
 test('workspaceSearchOptions: matches name and normalized path case-insensitively as flat rows, keeps tree order and ignores invalid entries', () => {
