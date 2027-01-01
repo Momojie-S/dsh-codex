@@ -9,4 +9,4 @@
         appServerUrl: ws://127.0.0.1:21015  # 独立 Codex app-server 的 WebSocket 地址；留空则 CLI 工具走本地模式
         codexBin: codex                      # codex CLI 可执行文件名或绝对路径（Windows 下可用 codex / codex.cmd）
         defaultCwd: ''                       # 页面新建对话的默认工作目录；空 = 当前用户主目录
-        uploadDir: ''                        # 图片附件保存目录；空 = DSH_HOME（或 ~/.dsh）下的 codex-uploads
+        uploadDir: ''                        # 附件保存目录；空 = DSH_HOME（或 ~/.dsh）下的 codex-uploads

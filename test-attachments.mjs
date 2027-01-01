@@ -13,10 +13,11 @@ const end = source.indexOf('function promptTextOfItem(', start)
 assert.ok(start >= 0 && end > start, 'attachment helper block must exist in client source')
 const snippet = source.slice(start, end) + `
 globalThis.__attachmentApi = {
-  ATTACHED_IMAGE_ONLY_PROMPT, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES,
-  formatAttachmentSize, isImageAttachmentFile, localImagePaths, userMessagePresentation,
-  buildAttachmentInput, normalizeUploadedAttachment, steerContentKey, mergeAttachments,
-  filesFromTransfer, transferHasFiles,
+  ATTACHED_IMAGE_ONLY_PROMPT, ATTACHED_FILE_ONLY_PROMPT, ATTACHED_FILES_HEADING,
+  MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES,
+  formatAttachmentSize, localImagePaths, splitAttachmentReferences, normalizeMessageAttachments,
+  userMessagePresentation, buildAttachmentInput, normalizeUploadedAttachment, steerContentKey,
+  mergeAttachments, filesFromTransfer, transferHasFiles,
 }
 `
 const context = {
@@ -93,15 +94,6 @@ test('client formatAttachmentSize: formats bytes, KiB and MiB, ignores invalid v
   assert.equal(api.formatAttachmentSize('bad'), '')
 })
 
-test('client isImageAttachmentFile: uses image MIME or an image extension', () => {
-  assert.equal(api.isImageAttachmentFile('a.jpg', ''), true)
-  assert.equal(api.isImageAttachmentFile('PHOTO.PNG', 'application/octet-stream'), true)
-  assert.equal(api.isImageAttachmentFile('paste', 'image/webp'), true)
-  assert.equal(api.isImageAttachmentFile('note.txt', 'text/plain'), false)
-  assert.equal(api.isImageAttachmentFile('noext', ''), false)
-  assert.equal(api.isImageAttachmentFile('', ''), false)
-})
-
 test('client userMessagePresentation: shows local images separately and hides the synthetic image-only prompt', () => {
   const content = [
     { type: 'text', text: '看看这张图' },
@@ -113,42 +105,93 @@ test('client userMessagePresentation: shows local images separately and hides th
   assert.deepEqual(plain(api.userMessagePresentation(content)), {
     text: '看看这张图\n第二行',
     images: ['C:\\tmp\\a.png'],
+    files: [],
   })
   assert.deepEqual(plain(api.userMessagePresentation([
     { type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT },
     { type: 'localImage', path: '/tmp/x.png' },
-  ])), { text: '', images: ['/tmp/x.png'] })
+  ])), { text: '', images: ['/tmp/x.png'], files: [] })
   assert.deepEqual(plain(api.userMessagePresentation([{ type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT }])), {
     text: api.ATTACHED_IMAGE_ONLY_PROMPT,
     images: [],
+    files: [],
   })
-  assert.deepEqual(plain(api.userMessagePresentation('纯文本')), { text: '纯文本', images: [] })
+  assert.deepEqual(plain(api.userMessagePresentation('纯文本')), { text: '纯文本', images: [], files: [] })
   assert.deepEqual(plain(api.localImagePaths([{ type: 'localImage', path: '   ' }, { type: 'localImage', path: ' /a.png ' }])), ['/a.png'])
 })
 
-test('client buildAttachmentInput: builds text and localImage items, including image-only prompts', () => {
-  const att = (path) => ({ path })
+test('client buildAttachmentInput: builds text, file references and localImage items', () => {
+  const img = (path) => ({ path, image: true, name: path.split('/').pop() || '图片' })
+  const note = { name: '说明.txt', path: 'D:\\work\\说明.txt', image: false }
+  const heading = api.ATTACHED_FILES_HEADING
   assert.deepEqual(plain(api.buildAttachmentInput(' 你好 ', [])), [{ type: 'text', text: '你好' }])
-  assert.deepEqual(plain(api.buildAttachmentInput(' 看看 ', [att(' /a.png '), att('/b.png'), att('/a.png'), att('')])), [
+  assert.deepEqual(plain(api.buildAttachmentInput(' 看看 ', [img(' /a.png '), img('/b.png'), img('/a.png'), { path: '' }])), [
     { type: 'text', text: '看看' },
     { type: 'localImage', path: '/a.png' },
     { type: 'localImage', path: '/b.png' },
   ])
-  assert.deepEqual(plain(api.buildAttachmentInput('   ', [att('/only.png')])), [
+  assert.deepEqual(plain(api.buildAttachmentInput('   ', [img('/only.png')])), [
     { type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT },
     { type: 'localImage', path: '/only.png' },
   ])
   assert.deepEqual(plain(api.buildAttachmentInput('', [])), [])
+  assert.deepEqual(plain(api.buildAttachmentInput('看看文件', [note, { name: '图.png', path: 'D:\\work\\图.png', image: true }])), [
+    { type: 'text', text: `看看文件\n\n${heading}\n- 说明.txt: D:\\work\\说明.txt` },
+    { type: 'localImage', path: 'D:\\work\\图.png' },
+  ])
+  assert.deepEqual(plain(api.buildAttachmentInput('', [note, { name: '图.png', path: 'D:\\work\\图.png', image: true }])), [
+    { type: 'text', text: `${api.ATTACHED_FILE_ONLY_PROMPT}\n\n${heading}\n- 说明.txt: D:\\work\\说明.txt` },
+    { type: 'localImage', path: 'D:\\work\\图.png' },
+  ])
+  assert.deepEqual(plain(api.buildAttachmentInput('', [note])), [
+    { type: 'text', text: `${api.ATTACHED_FILE_ONLY_PROMPT}\n\n${heading}\n- 说明.txt: D:\\work\\说明.txt` },
+  ])
+  assert.deepEqual(plain(api.buildAttachmentInput('', [{ path: '/only/file.bin', image: false }])), [
+    { type: 'text', text: `${api.ATTACHED_FILE_ONLY_PROMPT}\n\n${heading}\n- file.bin: /only/file.bin` },
+  ])
 })
 
-test('client normalizeUploadedAttachment: requires image metadata with a non-empty path and fills defaults', () => {
+test('client attachment references: parses trailing file references, dedupes and strips synthetic file prompt', () => {
+  const heading = api.ATTACHED_FILES_HEADING
+  const raw = `请看这两个附件\n\n${heading}\n- 说明.txt: D:\\work\\说明.txt\n- 图.png: D:\\work\\图.png`
+  const content = [{ type: 'text', text: raw }, { type: 'localImage', path: 'D:\\work\\图.png' }]
+  assert.deepEqual(plain(api.userMessagePresentation(content)), {
+    text: '请看这两个附件',
+    images: ['D:\\work\\图.png'],
+    files: [{ name: '说明.txt', path: 'D:\\work\\说明.txt' }],
+  })
+  const filePrompt = `请查看所附文件。\n\n${heading}\n- 说明.txt: D:\\work\\说明.txt`
+  assert.deepEqual(plain(api.userMessagePresentation([{ type: 'text', text: filePrompt }])), {
+    text: '',
+    images: [],
+    files: [{ name: '说明.txt', path: 'D:\\work\\说明.txt' }],
+  })
+  const malformed = `hello\n\n${heading}\nnot a reference line`
+  assert.deepEqual(plain(api.userMessagePresentation([{ type: 'text', text: malformed }])), {
+    text: malformed, images: [], files: [],
+  })
+  const relative = `hello\n\n${heading}\n- note.txt: relative.txt`
+  assert.deepEqual(plain(api.userMessagePresentation([{ type: 'text', text: relative }])), {
+    text: relative, images: [], files: [],
+  })
+  assert.deepEqual(plain(api.splitAttachmentReferences(`a ${heading}\n- x: /tmp/x`)), {
+    text: `a ${heading}\n- x: /tmp/x`, attachments: [],
+  })
+})
+
+test('client normalizeUploadedAttachment: accepts image and file metadata with a non-empty path and fills defaults', () => {
   assert.deepEqual(plain(api.normalizeUploadedAttachment({
     name: ' 图.png ', path: ' C:\\tmp\\stored-图.png ', size: 42, image: true,
   })), { name: '图.png', path: 'C:\\tmp\\stored-图.png', size: 42, image: true })
   assert.deepEqual(plain(api.normalizeUploadedAttachment({
     name: '', path: '/tmp/a.png', size: 'bad', image: true,
   })), { name: 'a.png', path: '/tmp/a.png', size: 0, image: true })
-  assert.equal(api.normalizeUploadedAttachment({ path: '/tmp/a.txt', image: false }), null)
+  assert.deepEqual(plain(api.normalizeUploadedAttachment({
+    name: ' 说明.txt ', path: ' C:\\tmp\\说明.txt ', size: 12, image: false,
+  })), { name: '说明.txt', path: 'C:\\tmp\\说明.txt', size: 12, image: false })
+  assert.deepEqual(plain(api.normalizeUploadedAttachment({ path: '/tmp/a.txt' })), {
+    name: 'a.txt', path: '/tmp/a.txt', size: 0, image: false,
+  })
   assert.equal(api.normalizeUploadedAttachment({ path: '  ', image: true }), null)
   assert.equal(api.normalizeUploadedAttachment(null), null)
 })

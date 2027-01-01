@@ -1,16 +1,16 @@
 /**
- * 图片附件上传的纯逻辑与落盘实现。
+ * 附件上传的纯逻辑与落盘实现。
  *
  * 上传文件保存到插件可配置的目录，文件名由服务端生成随机前缀 + 清理后的原始文件名组成，
- * 避免目录穿越、同名覆盖与 Windows 保留名/尾点问题。浏览器拿到的绝对路径可交给
- * Codex `localImage` 输入，也可经 DSH 的 `/api/file` 鉴权接口渲染缩略图。
+ * 避免目录穿越、同名覆盖与 Windows 保留名/尾点问题。浏览器拿到的绝对路径可按类型交给
+ * Codex 的图片输入或文本路径引用，也可经 DSH 的 `/api/file` 鉴权接口读取。
  */
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 
-/** 单个附件大小上限（与客户端保持一致）。 */
+/** 单个附件大小上限（与客户端保持一致，适用于所有附件类型）。 */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 export interface UploadedFile {
@@ -20,7 +20,7 @@ export interface UploadedFile {
   path: string
   /** 字节数。 */
   size: number
-  /** 是否按图片附件处理。 */
+  /** 是否按图片附件处理（false 时作为普通文件附件）。 */
   image: boolean
 }
 

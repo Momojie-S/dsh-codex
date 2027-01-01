@@ -35,7 +35,7 @@ export interface Config {
   codexBin: Volatile<string | undefined>
   /** 页面新建对话的默认工作目录；空 = 当前用户主目录。 */
   defaultCwd: Volatile<string | undefined>
-  /** 图片附件保存目录；空 = DSH 数据目录（DSH_HOME 或 ~/.dsh）下的 codex-uploads。 */
+  /** 附件保存目录；空 = DSH 数据目录（DSH_HOME 或 ~/.dsh）下的 codex-uploads。 */
   uploadDir: Volatile<string | undefined>
 }
 
@@ -43,7 +43,7 @@ export const Config = z.object({
   appServerUrl: z.string().default('ws://127.0.0.1:21015').description('独立 Codex app-server 的 WebSocket 地址').volatile(),
   codexBin: z.string().default('codex').description('codex CLI 可执行文件名或绝对路径').volatile(),
   defaultCwd: z.string().default('').description('新建 Codex 对话的默认工作目录；空=用户主目录').volatile(),
-  uploadDir: z.string().default('').description('图片附件保存目录；空=DSH 数据目录下的 codex-uploads').volatile(),
+  uploadDir: z.string().default('').description('附件保存目录；空=DSH 数据目录下的 codex-uploads').volatile(),
 })
 
 const BASE = '/api/plugin-codex'
@@ -321,7 +321,7 @@ export function apply(ctx: Context, config: Config): void {
       data = await readBinaryBody(req, MAX_UPLOAD_BYTES)
     } catch (error) {
       const code = (error as { code?: unknown }).code
-      if (code === 'UPLOAD_TOO_LARGE') sendJson(res, 413, { ok: false, error: '图片附件不能超过 10 MiB' })
+      if (code === 'UPLOAD_TOO_LARGE') sendJson(res, 413, { ok: false, error: '附件不能超过 10 MiB' })
       else sendJson(res, 400, { ok: false, error: errorText(error) })
       return
     }
