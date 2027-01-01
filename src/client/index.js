@@ -365,6 +365,13 @@ const CSS = `
 .cdx-wm-filter-input input { font-size:13px; }
 .cdx-wm-filter-clear.cdx-wm-filter-clear { flex:none; width:30px; min-width:30px; height:30px; min-height:30px; padding:0; border-radius:9px; }
 .cdx-wm-order-lock-hint { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.cdx-wm-removed { display:flex; flex-direction:column; gap:4px; margin-top:6px; padding-top:8px; border-top:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
+.cdx-wm-removed-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 6px; min-width:0; }
+.cdx-wm-removed-title { flex:none; font-size:12px; line-height:18px; font-weight:600; color:var(--dsw-alias-label-secondary,#5c6068); }
+.cdx-wm-removed-hint { font-size:11px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
+.cdx-wm-removed-row { display:flex; align-items:center; gap:8px 12px; padding:6px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
+.cdx-wm-removed-row:last-child { border-bottom:none; }
+.cdx-wm-restore.cdx-wm-restore { flex:none; height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; }
 .cdx-wm-list { display:flex; flex-direction:column; min-width:0; margin-top:4px; }
 .cdx-wm-row { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
 .cdx-wm-row:last-child { border-bottom:none; }
@@ -446,6 +453,7 @@ const CSS = `
   .cdx-wm-add-btn.cdx-wm-add-btn { height:40px; min-height:40px; font-size:14px; }
   .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-wm-order.cdx-wm-order { width:40px; min-width:40px; padding:0; }
+  .cdx-wm-restore.cdx-wm-restore { height:40px; min-height:40px; padding:0 12px; font-size:13px; }
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
   .cdx-search-row { margin-top:10px; }
   .cdx-search { margin-top:0; height:40px; padding:0 10px; }
@@ -1714,6 +1722,21 @@ function workspaceRegistryResetOrder(registry) {
     names: current.names.slice(),
     hidden: current.hidden.slice(),
     order: [],
+    defaultCwd: current.defaultCwd,
+  }
+}
+
+function workspaceRegistryRestore(registry, workspaceKey, addToCustom = true) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const id = workspacePathKey(workspaceKey)
+  if (id === '' || !current.hidden.includes(id)) return current
+  const custom = current.custom.slice()
+  if (addToCustom === true && isUsableWorkspaceCwd(id) && !custom.some((item) => workspacePathKey(item) === id)) custom.push(id)
+  return {
+    custom,
+    names: current.names.slice(),
+    hidden: current.hidden.filter((key) => key !== id),
+    order: current.order.slice(),
     defaultCwd: current.defaultCwd,
   }
 }
@@ -3765,7 +3788,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onResetOrder, onClose }) {
+function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onResetOrder, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
@@ -3880,6 +3903,10 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
       : (filterActive ? { action: 'filter' } : { action: 'add' })
     if (renameKey === option.id) resetRename()
     onRemove(option)
+  }
+  const restoreOption = (item) => {
+    pendingFocusRef.current = { id: item.id, action: 'rename' }
+    onRestore(item.id)
   }
   const moveOption = (option, delta, index) => {
     if (filterActive) return
@@ -4022,7 +4049,7 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
         onClick: clearFilter,
       }) : null,
       filterActive ? h('span', { id: 'cdx-wm-order-lock-hint', className: 'cdx-wm-order-lock-hint' }, '筛选时不能调整顺序') : null) : null,
-    options.length === 0 ? h('div', { className: 'cdx-dialog-hint' }, '还没有可管理的工作区，可在上方添加。') : null,
+    options.length === 0 ? h('div', { className: 'cdx-dialog-hint' }, hiddenWorkspaces.length > 0 ? '还没有可管理的工作区，可在上方添加或从下方恢复。' : '还没有可管理的工作区，可在上方添加。') : null,
     options.length > 0 && filterActive && visibleOptions.length === 0
       ? h('div', { className: 'cdx-dialog-hint', role: 'status' }, '没有匹配的工作区。')
       : null,
@@ -4128,7 +4155,29 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
                 'aria-label': `移除工作区 ${option.text}`,
                 onClick: () => removeOption(option),
               }, '移除')))
-      }))))
+      })),
+    hiddenWorkspaces.length > 0 ? h('div', {
+      className: 'cdx-wm-removed',
+      role: 'group',
+      'aria-labelledby': 'cdx-wm-removed-title',
+    },
+      h('div', { className: 'cdx-wm-removed-heading' },
+        h('span', { className: 'cdx-wm-removed-title', id: 'cdx-wm-removed-title' }, `已移除的工作区（${hiddenWorkspaces.length}）`),
+        h('span', { className: 'cdx-wm-removed-hint' }, '恢复后回到工作区列表；线程仍在使用的路径回归原位置，否则加入自定义工作区。')),
+      hiddenWorkspaces.map((item) => h('div', {
+        key: item.id,
+        className: 'cdx-wm-removed-row',
+        'data-workspace-removed': item.id,
+      },
+        h('div', { className: 'cdx-wm-main' },
+          h('div', { className: 'cdx-wm-title', title: item.id }, item.label),
+          h('div', { className: 'cdx-wm-path', title: item.id }, item.id)),
+        h(P.Button, {
+          variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-wm-restore',
+          'data-workspace-action': 'restore', 'data-workspace-key': item.id,
+          'aria-label': `恢复工作区 ${item.id}`, title: `恢复工作区 ${item.id}`,
+          onClick: () => restoreOption(item),
+        }, '恢复')))) : null))
 }
 
 function SettingsRow({ title, description, children, stacked, className }) {
@@ -6769,6 +6818,9 @@ function CodexPage() {
     ],
     registry: workspaceRegistry,
   }), [status, threads, workspaceCwd, activeThread, serverSearchResults, workspaceRegistry])
+  const hiddenWorkspaceOptions = useMemo(() => workspaceRegistry.hidden
+    .filter((key) => isUsableWorkspaceCwd(key))
+    .map((key) => ({ id: key, label: workspaceLabel(key) || key })), [workspaceRegistry])
   const selectedWorkspaceOption = workspaceOptions.find((option) => option.id === selectedWorkspaceKey) || null
   const selectedWorkspaceLabel = selectedWorkspaceKey === ''
     ? '全部工作区'
@@ -6816,6 +6868,24 @@ function CodexPage() {
   }
   const reorderManagedWorkspaces = (ids) => {
     applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, ids))
+  }
+  const restoreManagedWorkspace = (workspaceKey) => {
+    const id = workspacePathKey(workspaceKey)
+    if (id === '') return
+    const current = normalizeWorkspaceRegistry(workspaceRegistryRef.current)
+    if (!current.hidden.includes(id)) return
+    const candidates = buildWorkspaceOptions({
+      defaultCwd: (status && status.config && status.config.defaultCwd) || '',
+      threads,
+      extraCwds: [
+        workspaceCwd,
+        activeThread && activeThread.cwd,
+        ...serverSearchResults.map((thread) => thread && thread.cwd),
+      ],
+      registry: workspaceRegistryRestore(current, id, false),
+    })
+    const addToCustom = !candidates.some((option) => option.id === id)
+    applyWorkspaceRegistry(workspaceRegistryRestore(current, id, addToCustom))
   }
   const resetManagedWorkspaceOrder = () => {
     applyWorkspaceRegistry(workspaceRegistryResetOrder(workspaceRegistryRef.current))
@@ -7707,6 +7777,7 @@ function CodexPage() {
     workspaceManagerOpen ? h(WorkspaceManagerDialog, {
       open: true,
       options: workspaceOptions,
+      hiddenWorkspaces: hiddenWorkspaceOptions,
       canResetOrder: workspaceRegistry.order.length > 0,
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
@@ -7714,6 +7785,7 @@ function CodexPage() {
       onReorder: reorderManagedWorkspaces,
       onSetDefault: setDefaultManagedWorkspace,
       onRemove: removeManagedWorkspace,
+      onRestore: restoreManagedWorkspace,
       onResetOrder: resetManagedWorkspaceOrder,
       onClose: closeWorkspaceManager,
     }) : null,

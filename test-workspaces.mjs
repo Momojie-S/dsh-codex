@@ -28,6 +28,7 @@ const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   workspaceRegistryReorder,
   workspaceMoveKey,
   workspaceRegistryResetOrder,
+  workspaceRegistryRestore,
   workspaceRegistrySetDefault,
   workspaceDefaultNewCwd,
   workspaceRegistryHides,
@@ -654,4 +655,64 @@ test('workspace drag move: moves source before or after target, preserves other 
   const moved = api.workspaceRegistryReorder(registry, api.workspaceMoveKey(registry.order, 'd:/work/a', 'd:/work/c', 'after'))
   assert.deepEqual(plain(moved.order), ['d:/work/b', 'd:/work/c', 'd:/work/a'])
   assert.deepEqual(registry.order, ['d:/work/a', 'd:/work/b', 'd:/work/c'])
+})
+
+test('workspace restore: removes hidden, optionally re-adds as custom, preserves other fields and does not mutate input', () => {
+  const base = {
+    custom: ['D:\\work\\other'],
+    names: [{ id: 'D:/work/thread', name: '线程工作区' }],
+    hidden: ['D:/work/thread', 'D:/work/custom', 'relative'],
+    order: ['D:/work/other', 'D:/work/thread'],
+    defaultCwd: 'D:\\work\\other',
+  }
+  const snapshot = plain(base)
+  const restoredThread = plain(api.workspaceRegistryRestore(base, 'D:\\work\\thread', false))
+  assert.deepEqual(restoredThread, {
+    custom: ['D:\\work\\other'],
+    names: [{ id: 'D:/work/thread', name: '线程工作区' }],
+    hidden: ['D:/work/custom', 'relative'],
+    order: ['D:/work/other', 'D:/work/thread'],
+    defaultCwd: 'D:\\work\\other',
+  })
+  assert.deepEqual(plain(base), snapshot)
+  const restoredCustom = plain(api.workspaceRegistryRestore(base, 'D:/work/custom'))
+  assert.deepEqual(restoredCustom, {
+    custom: ['D:\\work\\other', 'D:/work/custom'],
+    names: [{ id: 'D:/work/thread', name: '线程工作区' }],
+    hidden: ['D:/work/thread', 'relative'],
+    order: ['D:/work/other', 'D:/work/thread'],
+    defaultCwd: 'D:\\work\\other',
+  })
+  const restoredNoDuplicate = plain(api.workspaceRegistryRestore({ ...base, custom: ['D:\\work\\other', 'D:/work/custom'] }, 'D:/work/custom'))
+  assert.deepEqual(restoredNoDuplicate.custom, ['D:\\work\\other', 'D:/work/custom'])
+  const restoredInvalid = plain(api.workspaceRegistryRestore(base, 'relative'))
+  assert.deepEqual(restoredInvalid, {
+    custom: ['D:\\work\\other'],
+    names: [{ id: 'D:/work/thread', name: '线程工作区' }],
+    hidden: ['D:/work/thread', 'D:/work/custom'],
+    order: ['D:/work/other', 'D:/work/thread'],
+    defaultCwd: 'D:\\work\\other',
+  })
+  assert.deepEqual(plain(api.workspaceRegistryRestore(base, 'D:/work/not-hidden')), snapshot)
+  assert.deepEqual(plain(api.workspaceRegistryRestore(base, '')), snapshot)
+  assert.deepEqual(plain(api.workspaceRegistryRestore({}, 'D:/work/custom')), {
+    custom: [],
+    names: [],
+    hidden: [],
+    order: [],
+    defaultCwd: '',
+  })
+
+  const input = {
+    defaultCwd: 'D:/work/default',
+    threads: [{ cwd: 'D:/work/thread' }],
+    extraCwds: ['D:/work/extra'],
+  }
+  const restoreReg = { version: 1, custom: [], names: [], hidden: ['D:/work/custom', 'D:/work/thread'], order: [], defaultCwd: '' }
+  const restoredCustomOnly = api.workspaceRegistryRestore(restoreReg, 'D:/work/custom', true)
+  const options = plain(api.buildWorkspaceOptions({ ...input, registry: restoredCustomOnly }))
+  assert.deepEqual(options.map((option) => option.id), ['D:/work/custom', 'D:/work/default', 'D:/work/extra'])
+  const restoredBoth = api.workspaceRegistryRestore(restoredCustomOnly, 'D:/work/thread', false)
+  const optionsBoth = plain(api.buildWorkspaceOptions({ ...input, registry: restoredBoth }))
+  assert.deepEqual(optionsBoth.map((option) => option.id), ['D:/work/custom', 'D:/work/default', 'D:/work/thread', 'D:/work/extra'])
 })
