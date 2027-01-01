@@ -1332,6 +1332,59 @@ function joinTextParts(value) {
   }).filter((t) => t !== '').join('\n')
 }
 
+function promptTextOfItem(item) {
+  if (!item || item.type !== 'userMessage') return ''
+  return joinTextParts(item.content).trim()
+}
+
+function addPromptHistoryItem(entry, item) {
+  const text = promptTextOfItem(item)
+  if (text === '') return false
+  const itemId = typeof item.id === 'string' && item.id !== '' ? item.id : ''
+  const existing = itemId !== '' ? entry.indexes.get(itemId) : undefined
+  if (existing === undefined) {
+    if (itemId !== '') entry.indexes.set(itemId, entry.prompts.length)
+    entry.prompts.push(text)
+  } else {
+    entry.prompts[existing] = text
+  }
+  return true
+}
+
+function promptHistoryEntryFromThread(thread) {
+  const entry = { prompts: [], indexes: new Map() }
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : []
+  for (const turn of turns) {
+    const items = turn && Array.isArray(turn.items) ? turn.items : []
+    for (const item of items) addPromptHistoryItem(entry, item)
+  }
+  return entry
+}
+
+function promptHistoryStep(entry, nav, key, options = {}) {
+  const prompts = entry && Array.isArray(entry.prompts) ? entry.prompts : []
+  const current = nav && Number.isInteger(nav.index) ? nav : { index: null, draft: '' }
+  const draft = typeof current.draft === 'string' ? current.draft : ''
+  if (key !== 'ArrowUp' && key !== 'ArrowDown') return { handled: false, nav: current }
+  if (prompts.length === 0) return { handled: false, nav: { index: null, draft: '' } }
+  if (key === 'ArrowUp') {
+    if (current.index === null) {
+      if (options.caretOnFirstLine !== true) return { handled: false, nav: current }
+      const draftValue = typeof options.value === 'string' ? options.value : ''
+      const entryIndex = prompts.length - 1
+      return { handled: true, value: prompts[entryIndex], nav: { index: entryIndex, draft: draftValue } }
+    }
+    const nextIndex = Math.max(0, current.index - 1)
+    return { handled: true, value: prompts[nextIndex], nav: { index: nextIndex, draft } }
+  }
+  if (current.index === null) return { handled: false, nav: current }
+  const nextIndex = current.index + 1
+  if (nextIndex < prompts.length) {
+    return { handled: true, value: prompts[nextIndex], nav: { index: nextIndex, draft } }
+  }
+  return { handled: true, value: draft, nav: { index: null, draft: '' } }
+}
+
 function finalAgentMessageOfTurn(turn) {
   const items = turn && Array.isArray(turn.items) ? turn.items : []
   let fallback = null
@@ -2684,6 +2737,8 @@ function CodexPage() {
   const draftRef = useRef('')
   const draftKeyRef = useRef(NEW_DRAFT_KEY)
   const threadDraftsRef = useRef(new Map())
+  const promptHistoriesRef = useRef(new Map())
+  const promptNavRef = useRef({ index: null, draft: '' })
   const forgottenDraftIdsRef = useRef(new Set())
   const newSelectionRef = useRef(0)
   const newCwdRef = useRef('')
@@ -2827,6 +2882,39 @@ function CodexPage() {
 
   usageRefreshRef.current = refreshUsageLimits
 
+  const resetPromptHistoryNavigation = () => {
+    promptNavRef.current = { index: null, draft: '' }
+  }
+
+  const currentPromptHistoryEntry = () => {
+    const id = selectedIdRef.current
+    if (typeof id !== 'string' || id === '') return null
+    return promptHistoriesRef.current.get(id) || null
+  }
+
+  const setThreadPromptHistory = (thread) => {
+    if (!thread || typeof thread.id !== 'string' || thread.id === '') return
+    promptHistoriesRef.current.set(thread.id, promptHistoryEntryFromThread(thread))
+    if (selectedIdRef.current === thread.id) resetPromptHistoryNavigation()
+  }
+
+  const rememberThreadPromptHistory = (threadId, item) => {
+    if (typeof threadId !== 'string' || threadId === '' || removedThreadIdsRef.current.has(threadId)) return false
+    if (!item || item.type !== 'userMessage' || promptTextOfItem(item) === '') return false
+    let entry = promptHistoriesRef.current.get(threadId)
+    if (!entry) {
+      entry = { prompts: [], indexes: new Map() }
+      promptHistoriesRef.current.set(threadId, entry)
+    }
+    return addPromptHistoryItem(entry, item)
+  }
+
+  const forgetThreadPromptHistory = (threadId) => {
+    if (typeof threadId !== 'string' || threadId === '') return
+    promptHistoriesRef.current.delete(threadId)
+    if (selectedIdRef.current === threadId) resetPromptHistoryNavigation()
+  }
+
   const storeDraft = (key, value) => {
     if (key !== NEW_DRAFT_KEY && (typeof key !== 'string' || key === '')) return
     const next = typeof value === 'string' ? value : ''
@@ -2839,6 +2927,7 @@ function CodexPage() {
   }
 
   const switchDraftKey = (key) => {
+    resetPromptHistoryNavigation()
     const nextKey = key === NEW_DRAFT_KEY || (typeof key === 'string' && key !== '') ? key : NEW_DRAFT_KEY
     if (typeof nextKey === 'string') forgottenDraftIdsRef.current.delete(nextKey)
     const currentKey = draftKeyRef.current
@@ -2860,7 +2949,45 @@ function CodexPage() {
       const nextValue = threadDraftsRef.current.get(NEW_DRAFT_KEY) || ''
       draftRef.current = nextValue
       setDraft(nextValue)
+      resetPromptHistoryNavigation()
     }
+  }
+
+  const showPromptHistoryValue = (value) => {
+    storeDraft(draftKeyRef.current, value)
+    setTimeout(() => {
+      const el = textareaRef.current
+      if (!el || el.value !== value) return
+      if (typeof el.setSelectionRange === 'function') el.setSelectionRange(value.length, value.length)
+    }, 0)
+  }
+
+  const navigatePromptHistory = (event) => {
+    const native = event.nativeEvent
+    if ((native && native.isComposing) || event.isComposing) return false
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
+    const key = event.key
+    if (key !== 'ArrowUp' && key !== 'ArrowDown') return false
+    const entry = currentPromptHistoryEntry()
+    const prompts = entry && Array.isArray(entry.prompts) ? entry.prompts : []
+    if (prompts.length === 0) {
+      resetPromptHistoryNavigation()
+      return false
+    }
+    const el = textareaRef.current
+    const value = el && typeof el.value === 'string' ? el.value : draftRef.current
+    let caretOnFirstLine = false
+    if (promptNavRef.current.index === null) {
+      const start = el && Number.isInteger(el.selectionStart) ? el.selectionStart : value.length
+      const end = el && Number.isInteger(el.selectionEnd) ? el.selectionEnd : start
+      caretOnFirstLine = start === end && !value.slice(0, start).includes('\n')
+    }
+    const result = promptHistoryStep(entry, promptNavRef.current, key, { caretOnFirstLine, value })
+    if (!result.handled) return false
+    promptNavRef.current = result.nav
+    event.preventDefault()
+    showPromptHistoryValue(result.value)
+    return true
   }
 
   useEffect(() => { activeThreadRef.current = activeThread }, [activeThread])
@@ -3283,6 +3410,7 @@ function CodexPage() {
       // 等待期间若有实时回合状态变化，较旧的整线程快照不得回退活跃回合或覆盖实时状态。
       if ((activeTurnRevisionsRef.current.get(id) || 0) !== revisionAtRequest) return
       const normalized = normalizeThread(thread)
+      setThreadPromptHistory(normalized)
       const runningTurnId = activeTurnIdOfThread(normalized)
       setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, runningTurnId)
       setActiveThread(normalized)
@@ -3511,6 +3639,7 @@ function CodexPage() {
           removedThreadIdsRef.current.add(id)
           localThreadSummariesRef.current.delete(id)
           forgetThreadActivity(id)
+          forgetThreadPromptHistory(id)
           setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
         }
         setThreads((prev) => prev.filter((t) => t.id !== id))
@@ -3618,6 +3747,7 @@ function CodexPage() {
       }
       case 'item/completed': {
         if (params.item) reconcilePendingSteerItem(params.threadId, params.turnId, params.item)
+        if (params.item) rememberThreadPromptHistory(params.threadId, params.item)
         if (params.threadId !== activeId || !params.turnId || !params.item) return
         const incoming = { ...params.item }
         if (incoming.completedAtMs == null && typeof params.completedAtMs === 'number' && Number.isFinite(params.completedAtMs)) {
@@ -3811,6 +3941,7 @@ function CodexPage() {
       const thread = result && result.thread
       if (thread) {
         const normalized = normalizeThread(thread)
+        setThreadPromptHistory(normalized)
         const runningTurnId = activeTurnIdOfThread(normalized)
         const revisionNow = activeTurnRevisionsRef.current.get(id) || 0
         setActiveThread(normalized)
@@ -3864,6 +3995,7 @@ function CodexPage() {
     let targetDraftKey = draftKeyRef.current
     const submittedFromNew = selectedIdRef.current === null && targetDraftKey === NEW_DRAFT_KEY
     const submittedSelection = newSelectionRef.current
+    resetPromptHistoryNavigation()
     storeDraft(targetDraftKey, '')
     let steeringId = null
     let steeringThreadId = null
@@ -4145,6 +4277,7 @@ function CodexPage() {
       removedThreadIdsRef.current.add(id)
       localThreadSummariesRef.current.delete(id)
       forgetThreadActivity(id)
+      forgetThreadPromptHistory(id)
       setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
     }
     setThreads((prev) => prev.filter((t) => t.id !== id))
@@ -4190,6 +4323,7 @@ function CodexPage() {
       selectedIdRef.current = thread.id
       setSelectedId(thread.id)
       setActiveThread(normalized)
+      setThreadPromptHistory(normalized)
       const forkedSummary = rememberLocalThread(thread)
       setThreads((prev) => [forkedSummary, ...prev.filter((t) => t.id !== thread.id)].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
       applyThreadResult(result)
@@ -4232,7 +4366,9 @@ function CodexPage() {
       switchDraftKey(forked.id)
       selectedIdRef.current = forked.id
       setSelectedId(forked.id)
-      setActiveThread(normalizeThread(forked))
+      const normalized = normalizeThread(forked)
+      setActiveThread(normalized)
+      setThreadPromptHistory(normalized)
       applyThreadResult(result)
       updatePendingSteers((prev) => prev.filter((p) => p.threadId !== forked.id))
       setPane('chat')
@@ -4847,8 +4983,12 @@ function CodexPage() {
               rows: 1,
               placeholder: status && status.connected ? '给 Codex 发消息…' : 'Codex 服务端未连接…',
               value: draft,
-              onChange: (event) => { storeDraft(draftKeyRef.current, event.target.value) },
+              onChange: (event) => {
+                resetPromptHistoryNavigation()
+                storeDraft(draftKeyRef.current, event.target.value)
+              },
               onKeyDown: (event) => {
+                if (navigatePromptHistory(event)) return
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
                   void handleSend()
