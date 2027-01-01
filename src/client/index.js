@@ -66,6 +66,14 @@ const CSS = `
 .cdx-side-resizer::after { content:''; position:absolute; top:0; bottom:0; left:3px; width:2px; border-radius:1px; background:transparent; transition:background-color .12s ease; }
 .cdx-side-resizer:hover::after, .cdx-side-resizer:focus-visible::after, .cdx-side-resizer:active::after, .cdx-root.resizing .cdx-side-resizer::after { background:var(--dsw-alias-border-l3,rgba(0,0,0,.16)); }
 .cdx-side-resizer:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:-2px; border-radius:4px; }
+.cdx-side.collapsed { width:64px; }
+.cdx-side.collapsed .cdx-side-head { padding:14px 0 8px; }
+.cdx-side.collapsed .cdx-brand-row { padding:0; justify-content:center; }
+.cdx-side.collapsed .cdx-brand,
+.cdx-side.collapsed .cdx-side-refresh,
+.cdx-side.collapsed .cdx-side-head > :not(.cdx-brand-row),
+.cdx-side.collapsed .cdx-list,
+.cdx-side.collapsed .cdx-side-foot { display:none; }
 .cdx-side-head { flex:none; padding:14px 12px 8px; }
 .cdx-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 4px 10px; gap:8px; }
 .cdx-brand { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; letter-spacing:.1px; color:var(--dsw-alias-label-primary,#0f1115); }
@@ -1080,6 +1088,27 @@ function saveSidebarPreferredWidth(storage, width) {
     storage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(normalizeSidebarPreferredWidth(width)))
   } catch {
     // 存储不可用时仍可调整当前页面宽度
+  }
+}
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dsh-codex-sidebar-collapsed-v1'
+
+function loadSidebarCollapsed(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return false
+    const raw = storage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
+    return raw !== null && raw !== undefined && String(raw).trim() === 'true'
+  } catch {
+    return false
+  }
+}
+
+function saveSidebarCollapsed(storage, collapsed) {
+  try {
+    if (!storage || typeof storage.setItem !== 'function') return
+    storage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed === true ? 'true' : 'false')
+  } catch {
+    // 存储不可用时仍可折叠/展开当前页面
   }
 }
 
@@ -2862,6 +2891,7 @@ function CodexPage() {
   const catalogLoadedRef = useRef(false)
   const [sidebarPreferredWidth, setSidebarPreferredWidth] = useState(() => loadSidebarPreferredWidth(sidebarStorageObject()))
   const sidebarPreferredWidthRef = useRef(sidebarPreferredWidth)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => loadSidebarCollapsed(sidebarStorageObject()))
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280))
   const [layoutWidth, setLayoutWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280))
   const layoutWidthRef = useRef(layoutWidth)
@@ -4883,6 +4913,7 @@ function CodexPage() {
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
 
   const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
+  const sidebarRail = !mobileLayout && sidebarCollapsed
   const sidebarMax = sidebarMaxWidth(layoutWidth)
   const sidebarWidth = clampSidebarWidth(sidebarPreferredWidth, layoutWidth)
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
@@ -5053,6 +5084,12 @@ function CodexPage() {
     setSidebarPreferredWidth(width)
     if (persist) saveSidebarPreferredWidth(sidebarStorageObject(), width)
   }
+  const toggleSidebarCollapsed = () => {
+    if (mobileLayout) return
+    const next = !sidebarCollapsed
+    setSidebarCollapsed(next)
+    saveSidebarCollapsed(sidebarStorageObject(), next)
+  }
   const pointerSidebarWidth = (event) => {
     const root = rootRef.current
     const left = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect().left : 0
@@ -5118,18 +5155,30 @@ function CodexPage() {
   },
     h('style', null, CSS),
     // ---- side ----
-    h('aside', { className: 'cdx-side' },
+    h('aside', { className: `cdx-side${sidebarRail ? ' collapsed' : ''}` },
       h('div', { className: 'cdx-side-head' },
         h('div', { className: 'cdx-brand-row' },
           h('span', { className: 'cdx-brand' }, h(CodexMark, { size: 18 }), 'Codex'),
           h('div', { className: 'cdx-side-head-actions' },
-            h(P.Tooltip, { label: '刷新会话列表', side: 'bottom', portal: true },
+            h(P.Tooltip, { key: 'refresh', label: '刷新会话列表', side: 'bottom', portal: true },
               h(P.Button, {
-                variant: 'ghost', size: 'sm', className: 'cdx-icon-btn',
+                variant: 'ghost', size: 'sm', className: 'cdx-icon-btn cdx-side-refresh',
                 'aria-label': '刷新会话列表',
                 icon: h(P.IconRefreshOutlineRegular, { size: 16 }),
                 onClick: () => { void loadThreads(); void loadModels(); void refreshStatus() },
-              })))),
+              })),
+            !mobileLayout ? h(P.Tooltip, {
+              key: 'collapse',
+              label: sidebarCollapsed ? '展开会话列表' : '收起会话列表',
+              side: 'bottom',
+              portal: true,
+            }, h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-icon-btn cdx-side-toggle',
+              'aria-label': sidebarCollapsed ? '展开会话列表' : '收起会话列表',
+              'aria-expanded': !sidebarCollapsed,
+              icon: h(P.IconPanelLeftOutlineRegular, { size: 16 }),
+              onClick: toggleSidebarCollapsed,
+            })) : null)),
         h(P.Button, {
           variant: 'outline', size: 'md', className: 'cdx-new-btn',
           icon: h(P.IconPlusOutlineRegular, { size: 16 }),
@@ -5216,7 +5265,7 @@ function CodexPage() {
           }, threadsLoadingMore ? '加载中…' : (loadMoreError ? '重试加载更多' : '加载更多会话')) : null) : null),
       h('div', { className: 'cdx-side-foot', title: (status && status.codexHome) || '' },
         status && status.config && status.config.appServerUrl ? status.config.appServerUrl : '未配置服务地址')),
-    !mobileLayout ? h('div', {
+    sidebarRail ? null : !mobileLayout ? h('div', {
       className: 'cdx-side-resizer',
       role: 'separator',
       'aria-orientation': 'vertical',
