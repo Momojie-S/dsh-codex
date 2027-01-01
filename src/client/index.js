@@ -678,6 +678,7 @@ async function postRespond(body) {
 
 const PINNED_THREADS_STORAGE_KEY = 'dsh-codex-pinned-threads-v1'
 const HIDDEN_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-tool-activity-hidden-v1'
+const NEW_THREAD_TOOL_ACTIVITY_STORAGE_KEY = 'dsh-codex-new-thread-tool-activity-v1'
 const CHAT_PREFS_STORAGE_KEY = 'dsh-codex-chat-prefs-v1'
 const MESSAGE_TIMES_STORAGE_KEY = 'dsh-codex-message-times-v1'
 const MESSAGE_TIMES_LIMIT = 2000
@@ -835,6 +836,27 @@ function toggleStoredId(ids, id, limit = 200) {
   if (typeof id !== 'string' || id === '') return list
   if (list.includes(id)) return list.filter((value) => value !== id)
   return [...list, id].slice(-max)
+}
+
+function loadStoredFlag(storage, key) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return false
+    return storage.getItem(key) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function saveStoredFlag(storage, key, value) {
+  try {
+    if (storage && typeof storage.setItem === 'function') storage.setItem(key, value === true ? 'true' : 'false')
+  } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
+}
+
+function hiddenToolActivityAfterThreadStart(ids, threadId, hideForNewThread) {
+  const list = Array.from(new Set((Array.isArray(ids) ? ids : []).filter((value) => typeof value === 'string' && value !== ''))).slice(-200)
+  if (hideForNewThread !== true || typeof threadId !== 'string' || threadId === '' || list.includes(threadId)) return list
+  return [...list, threadId].slice(-200)
 }
 
 function pinnedThreadLookupBatches(pinnedIds, loadedIds, attemptedIds = [], batchSize = 100) {
@@ -5183,6 +5205,7 @@ function CodexPage({ renderFactorySlot } = {}) {
   const archivedSeenCursorsRef = useRef(new Set())
   const [pinnedIds, setPinnedIds] = useState(() => loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
   const [hiddenToolActivityIds, setHiddenToolActivityIds] = useState(() => loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
+  const [newThreadHideToolActivity, setNewThreadHideToolActivity] = useState(() => loadStoredFlag(sidebarStorageObject(), NEW_THREAD_TOOL_ACTIVITY_STORAGE_KEY))
   const [models, setModels] = useState([])
   const modelsRef = useRef([])
   const [profiles, setProfiles] = useState([])
@@ -5786,10 +5809,12 @@ function CodexPage({ renderFactorySlot } = {}) {
     }
   }, [pinnedIds])
   useEffect(() => { saveStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY, hiddenToolActivityIds) }, [hiddenToolActivityIds])
+  useEffect(() => { saveStoredFlag(sidebarStorageObject(), NEW_THREAD_TOOL_ACTIVITY_STORAGE_KEY, newThreadHideToolActivity) }, [newThreadHideToolActivity])
   useEffect(() => {
     const onStorage = (event) => {
       if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
       if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
+      if (event.key === NEW_THREAD_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setNewThreadHideToolActivity(loadStoredFlag(sidebarStorageObject(), NEW_THREAD_TOOL_ACTIVITY_STORAGE_KEY))
       if (event.key === CHAT_PREFS_STORAGE_KEY || event.key === null) chatPrefsRef.current = loadChatPrefs()
       if (event.key === WORKSPACE_STORAGE_KEY || event.key === null) {
         const rawNext = loadStoredWorkspaceCwd(sidebarStorageObject())
@@ -7195,6 +7220,7 @@ function CodexPage({ renderFactorySlot } = {}) {
           : ((statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || '')
         const cwd = (newCwdRef.current || cwdFallback).trim()
         const workspaceKeyAtStart = workspacePathKey(workspaceCwdRef.current)
+        const hideToolActivityOnStart = newThreadHideToolActivity
         const started = await rpc('thread/start', {
           ...(cwd ? { cwd } : {}),
           ...(model ? { model } : {}),
@@ -7206,6 +7232,7 @@ function CodexPage({ renderFactorySlot } = {}) {
         const thread = started && started.thread
         if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回新线程。')
         threadId = thread.id
+        if (hideToolActivityOnStart) setHiddenToolActivityIds((prev) => hiddenToolActivityAfterThreadStart(prev, thread.id, true))
         const returnedCwd = typeof thread.cwd === 'string' ? thread.cwd.trim() : ''
         const createdCwd = returnedCwd !== '' ? returnedCwd : cwd
         if (createdCwd !== '' && newSelectionRef.current === submittedSelection && workspacePathKey(workspaceCwdRef.current) === workspaceKeyAtStart) {
@@ -8270,6 +8297,9 @@ function CodexPage({ renderFactorySlot } = {}) {
   const hiddenToolActivitySet = useMemo(() => new Set(hiddenToolActivityIds), [hiddenToolActivityIds])
   const activeThreadId = activeThread && typeof activeThread.id === 'string' ? activeThread.id : ''
   const activeThreadHideToolActivity = activeThreadId !== '' && hiddenToolActivitySet.has(activeThreadId)
+  const toolActivityForNewThread = !selectedId
+  const showToolActivitySettings = toolActivityForNewThread || Boolean(selectedId && activeThread)
+  const settingsToolActivityHidden = toolActivityForNewThread ? newThreadHideToolActivity : activeThreadHideToolActivity
   const pendingThreadCounts = useMemo(() => {
     const counts = new Map()
     for (const request of pending) {
@@ -8999,18 +9029,30 @@ function CodexPage({ renderFactorySlot } = {}) {
         disabled: !personalityAvailable,
         side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
       })),
-      selectedId && activeThread ? h(SettingsRow, {
+      showToolActivitySettings ? h(SettingsRow, {
         key: 'toolActivity',
         title: '工具活动',
-        description: activeThreadHideToolActivity
-          ? '当前对话已隐藏工具活动；工具仍会运行，只影响本页显示。'
-          : '显示命令执行、文件更改与工具调用卡片；隐藏后工具仍会运行。',
+        description: toolActivityForNewThread
+          ? (settingsToolActivityHidden
+            ? '新对话默认隐藏工具活动；工具仍会运行，只影响本页显示。'
+            : '新对话默认显示命令执行、文件更改与工具调用卡片；隐藏后工具仍会运行，只影响本页显示。')
+          : (activeThreadHideToolActivity
+            ? '当前对话已隐藏工具活动；工具仍会运行，只影响本页显示。'
+            : '显示命令执行、文件更改与工具调用卡片；隐藏后工具仍会运行。'),
       }, h(P.Switch, {
-        checked: !activeThreadHideToolActivity,
+        checked: !settingsToolActivityHidden,
         label: '显示工具活动',
         className: 'cdx-settings-tool-activity',
-        title: activeThreadHideToolActivity ? '当前对话已隐藏工具活动，点击显示' : '隐藏当前对话中的工具活动',
-        onChange: (next) => { if (next === activeThreadHideToolActivity) toggleToolActivity(activeThreadId) },
+        title: toolActivityForNewThread
+          ? (settingsToolActivityHidden ? '新对话默认隐藏工具活动，点击改为显示' : '新对话默认显示工具活动，点击改为隐藏')
+          : (activeThreadHideToolActivity ? '当前对话已隐藏工具活动，点击显示' : '隐藏当前对话中的工具活动'),
+        onChange: (next) => {
+          if (toolActivityForNewThread) {
+            if (next === newThreadHideToolActivity) setNewThreadHideToolActivity(!next)
+          } else if (next === activeThreadHideToolActivity) {
+            toggleToolActivity(activeThreadId)
+          }
+        },
       })) : null,
       activeThread
         ? h(SettingsRow, {

@@ -10,7 +10,7 @@ const start = source.indexOf('function loadStoredIdList(')
 const end = source.indexOf('function pinnedThreadLookupBatches(', start)
 assert.ok(start >= 0 && end > start, 'stored id list helper block must exist in client source')
 const snippet = source.slice(start, end) + `
-globalThis.__storedIdApi = { toggleStoredId }
+globalThis.__storedIdApi = { toggleStoredId, loadStoredFlag, saveStoredFlag, hiddenToolActivityAfterThreadStart }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-stored-id-helpers.js' })
@@ -35,4 +35,57 @@ test('toggleStoredId: toggles valid ids without mutating input, drops invalid va
   assert.deepEqual(Array.from(api.toggleStoredId(undefined, 'x', 0)), ['x'])
   assert.deepEqual(Array.from(api.toggleStoredId(['a', 'b'], 'c', Number.NaN)), ['a', 'b', 'c'])
   assert.deepEqual(Array.from(api.toggleStoredId(forAppend, 'a', 1)), ['c'])
+})
+
+test('loadStoredFlag and saveStoredFlag: read only true, write boolean strings and swallow storage failures', () => {
+  const values = new Map()
+  const storage = {
+    getItem(key) { return values.has(key) ? values.get(key) : null },
+    setItem(key, value) { values.set(key, String(value)) },
+  }
+  assert.equal(api.loadStoredFlag(storage, 'flag'), false)
+  for (const [raw, expected] of [['true', true], ['false', false], ['1', false], [' true ', false], ['TRUE', false]]) {
+    values.set('flag', raw)
+    assert.equal(api.loadStoredFlag(storage, 'flag'), expected)
+  }
+  api.saveStoredFlag(storage, 'flag', true)
+  assert.equal(values.get('flag'), 'true')
+  api.saveStoredFlag(storage, 'flag', false)
+  assert.equal(values.get('flag'), 'false')
+  api.saveStoredFlag(storage, 'flag', 1)
+  assert.equal(values.get('flag'), 'false')
+  assert.equal(api.loadStoredFlag(null, 'flag'), false)
+  assert.equal(api.loadStoredFlag({}, 'flag'), false)
+  const throwing = { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } }
+  assert.equal(api.loadStoredFlag(throwing, 'flag'), false)
+  assert.doesNotThrow(() => api.saveStoredFlag(throwing, 'flag', true))
+  assert.doesNotThrow(() => api.saveStoredFlag(null, 'flag', true))
+})
+
+test('hiddenToolActivityAfterThreadStart: inherits only hide preference, dedupes, ignores invalid ids and caps', () => {
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a', 'b'], 'c', true)), ['a', 'b', 'c'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a', 'b'], 'b', true)), ['a', 'b'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a', 'b'], 'c', false)), ['a', 'b'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a', '', 'a', 7, null], 'c', true)), ['a', 'c'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(null, 'c', true)), ['c'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a'], 'c', 1)), ['a'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a'], '', true)), ['a'])
+  assert.deepEqual(Array.from(api.hiddenToolActivityAfterThreadStart(['a'], null, true)), ['a'])
+  const full = Array.from({ length: 200 }, (_, index) => `t${index}`)
+  const next = api.hiddenToolActivityAfterThreadStart(full, 'fresh', true)
+  assert.equal(next.length, 200)
+  assert.equal(next[0], 't1')
+  assert.equal(next[199], 'fresh')
+  const overlong = Array.from({ length: 201 }, (_, index) => `t${index}`)
+  const normalizedOnly = api.hiddenToolActivityAfterThreadStart(overlong, 't200', false)
+  assert.equal(normalizedOnly.length, 200)
+  assert.equal(normalizedOnly[0], 't1')
+  assert.equal(normalizedOnly[199], 't200')
+  const normalizedExisting = api.hiddenToolActivityAfterThreadStart(overlong, 't200', true)
+  assert.equal(normalizedExisting.length, 200)
+  assert.equal(normalizedExisting[0], 't1')
+  const input = ['a', 'b']
+  const output = api.hiddenToolActivityAfterThreadStart(input, 'c', true)
+  assert.notEqual(output, input)
+  assert.deepEqual(input, ['a', 'b'])
 })
