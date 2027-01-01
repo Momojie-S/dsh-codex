@@ -366,8 +366,16 @@ const CSS = `
 .cdx-wm-filter-clear.cdx-wm-filter-clear { flex:none; width:30px; min-width:30px; height:30px; min-height:30px; padding:0; border-radius:9px; }
 .cdx-wm-order-lock-hint { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 .cdx-wm-list { display:flex; flex-direction:column; min-width:0; margin-top:4px; }
-.cdx-wm-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
+.cdx-wm-row { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
 .cdx-wm-row:last-child { border-bottom:none; }
+.cdx-wm-row[data-dragging] { opacity:.5; }
+.cdx-wm-row[data-drop-target]::after { position:absolute; right:6px; left:6px; height:2px; border-radius:1px; background:var(--dsw-alias-state-business-primary,#4176e6); content:''; pointer-events:none; }
+.cdx-wm-row[data-drop-target='before']::after { top:-1px; }
+.cdx-wm-row[data-drop-target='after']::after { bottom:-2px; }
+.cdx-wm-row:first-child[data-drop-target='before']::after { top:0; }
+.cdx-wm-row:last-child[data-drop-target='after']::after { bottom:0; }
+.cdx-wm-drag { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:30px; border-radius:6px; color:var(--dsw-alias-label-tertiary,#81858c); cursor:grab; user-select:none; -webkit-user-select:none; }
+.cdx-wm-drag.is-locked { opacity:.35; cursor:not-allowed; }
 .cdx-wm-main { flex:1 1 180px; min-width:0; display:flex; flex-direction:column; gap:2px; }
 .cdx-wm-heading { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0; }
 .cdx-wm-title { font-size:13px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
@@ -404,6 +412,12 @@ const CSS = `
   .cdx-msg-action.cdx-msg-action:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
   .cdx-danger-btn:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 8%, transparent); }
+  .cdx-wm-drag:hover { color:var(--dsw-alias-label-primary,#0f1115); }
+  .cdx-wm-drag.is-locked:hover { color:var(--dsw-alias-label-tertiary,#81858c); }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .cdx-wm-drag { display:none; }
 }
 
 @media (max-width: 1000px) {
@@ -1679,6 +1693,18 @@ function workspaceRegistryReorder(registry, orderedKeys) {
     order.push(id)
   }
   return { custom: current.custom.slice(), names: current.names.slice(), hidden: current.hidden.slice(), order, defaultCwd: current.defaultCwd }
+}
+
+function workspaceMoveKey(orderedKeys, sourceKey, targetKey, placement = 'before') {
+  const list = Array.isArray(orderedKeys) ? orderedKeys.slice() : []
+  if (typeof sourceKey !== 'string' || typeof targetKey !== 'string' || sourceKey === targetKey) return list
+  const from = list.indexOf(sourceKey)
+  const to = list.indexOf(targetKey)
+  if (from < 0 || to < 0) return list
+  const [moved] = list.splice(from, 1)
+  const nextTarget = list.indexOf(targetKey)
+  list.splice(nextTarget + (placement === 'after' ? 1 : 0), 0, moved)
+  return list
 }
 
 function workspaceRegistryResetOrder(registry) {
@@ -3739,15 +3765,18 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename, onMove, onSetDefault, onRemove, onResetOrder, onClose }) {
+function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onResetOrder, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
   const [renameKey, setRenameKey] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
+  const [dragKey, setDragKey] = useState('')
+  const [dropTarget, setDropTarget] = useState(null)
   const renameInputRef = useRef(null)
   const filterInputRef = useRef(null)
   const pendingFocusRef = useRef(null)
+  const dragKeyRef = useRef('')
   const showFilter = options.length >= 2
   const activeFilter = showFilter ? filterQuery : ''
   const filterActive = activeFilter.trim() !== ''
@@ -3770,6 +3799,16 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
   useEffect(() => {
     if (addError !== '') setAddError('')
   }, [optionSignature])
+  useEffect(() => {
+    if (dragKey === '') return
+    if (options.length < 2 || filterActive || renameKey === dragKey || !options.some((option) => option.id === dragKey)) {
+      dragKeyRef.current = ''
+      setDragKey('')
+      setDropTarget(null)
+      return
+    }
+    if (dropTarget && !options.some((option) => option.id === dropTarget.id)) setDropTarget(null)
+  }, [options, filterQuery, renameKey, dragKey, dropTarget])
   useEffect(() => {
     const pending = pendingFocusRef.current
     if (!pending) return
@@ -3859,6 +3898,61 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
       try { input.focus({ preventScroll: true }) } catch { input.focus() }
     }
   }
+  const clearDrag = () => {
+    dragKeyRef.current = ''
+    setDragKey('')
+    setDropTarget(null)
+  }
+  const startDrag = (option, event) => {
+    if (options.length < 2 || filterActive || renameKey === option.id) {
+      event.preventDefault()
+      return
+    }
+    dragKeyRef.current = option.id
+    setDragKey(option.id)
+    setDropTarget(null)
+    try {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-dsh-codex-workspace', option.id)
+      const row = event.currentTarget && typeof event.currentTarget.closest === 'function'
+        ? event.currentTarget.closest('.cdx-wm-row')
+        : null
+      if (row && typeof event.dataTransfer.setDragImage === 'function') event.dataTransfer.setDragImage(row, 16, 16)
+    } catch { /* 拖拽数据传输不可用时仍以本地状态完成排序 */ }
+  }
+  const placementAt = (event) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  }
+  const dragOverOption = (option, event) => {
+    if (dragKeyRef.current === '') return
+    event.preventDefault()
+    try { event.dataTransfer.dropEffect = 'move' } catch { /* ignore */ }
+    if (dragKeyRef.current === option.id) {
+      setDropTarget((current) => (current === null ? current : null))
+      return
+    }
+    const placement = placementAt(event)
+    setDropTarget((current) => (current && current.id === option.id && current.placement === placement ? current : { id: option.id, placement }))
+  }
+  const dragLeaveOption = (option, event) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    const inside = event.clientX >= rect.left && event.clientX < rect.right && event.clientY >= rect.top && event.clientY < rect.bottom
+    if (inside) return
+    setDropTarget((current) => (current && current.id === option.id ? null : current))
+  }
+  const dropOnOption = (option, event) => {
+    const sourceId = dragKeyRef.current
+    if (sourceId === '') return
+    event.preventDefault()
+    const placement = placementAt(event)
+    clearDrag()
+    if (sourceId === option.id) return
+    const ids = options.map((item) => item.id)
+    const nextIds = workspaceMoveKey(ids, sourceId, option.id, placement)
+    if (nextIds.join('\u0001') === ids.join('\u0001')) return
+    onReorder(nextIds)
+  }
   const footer = []
   if (canResetOrder === true) {
     footer.push(h(P.Button, {
@@ -3939,7 +4033,30 @@ function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename,
         const last = index === visibleOptions.length - 1
         const isDefault = option.isDefault === true
         const orderLocked = filterActive
-        return h('div', { key: option.id, className: 'cdx-wm-row', role: 'listitem' },
+        const dragAvailable = options.length >= 2
+        const canDrag = dragAvailable && !orderLocked && !renaming
+        const dragging = dragKey === option.id
+        const placement = dropTarget && dropTarget.id === option.id ? dropTarget.placement : ''
+        return h('div', {
+          key: option.id,
+          className: 'cdx-wm-row',
+          role: 'listitem',
+          'data-workspace-row': option.id,
+          'data-dragging': dragging ? '' : undefined,
+          'data-drop-target': placement || undefined,
+          onDragOver: dragAvailable && !orderLocked && !renaming ? (event) => dragOverOption(option, event) : undefined,
+          onDragLeave: dragAvailable && !orderLocked && !renaming ? (event) => dragLeaveOption(option, event) : undefined,
+          onDrop: dragAvailable && !orderLocked && !renaming ? (event) => dropOnOption(option, event) : undefined,
+        },
+          dragAvailable && !renaming ? h('span', {
+            className: `cdx-wm-drag${orderLocked ? ' is-locked' : ''}`,
+            'data-workspace-drag': option.id,
+            'aria-hidden': 'true',
+            title: orderLocked ? '筛选时不能调整顺序' : '拖动排序',
+            draggable: canDrag,
+            onDragStart: (event) => startDrag(option, event),
+            onDragEnd: clearDrag,
+          }, h(P.IconDragHandleOutlineRegular, { size: 14 })) : null,
           h('div', { className: 'cdx-wm-main' },
             h('div', { className: 'cdx-wm-heading' },
               h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
@@ -6697,6 +6814,9 @@ function CodexPage() {
     next[index] = swapped
     applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, next))
   }
+  const reorderManagedWorkspaces = (ids) => {
+    applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, ids))
+  }
   const resetManagedWorkspaceOrder = () => {
     applyWorkspaceRegistry(workspaceRegistryResetOrder(workspaceRegistryRef.current))
   }
@@ -7591,6 +7711,7 @@ function CodexPage() {
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
       onMove: moveManagedWorkspace,
+      onReorder: reorderManagedWorkspaces,
       onSetDefault: setDefaultManagedWorkspace,
       onRemove: removeManagedWorkspace,
       onResetOrder: resetManagedWorkspaceOrder,

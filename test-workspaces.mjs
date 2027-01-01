@@ -26,6 +26,7 @@ const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   workspaceRegistryRename,
   workspaceRegistryRemove,
   workspaceRegistryReorder,
+  workspaceMoveKey,
   workspaceRegistryResetOrder,
   workspaceRegistrySetDefault,
   workspaceDefaultNewCwd,
@@ -623,4 +624,34 @@ test('workspace order reset: clears order only, preserves fields and returns bui
     'D:/work/extra',
     'D:/work/remembered',
   ])
+})
+
+test('workspace drag move: moves source before or after target, preserves other keys and input', () => {
+  const ids = ['a', 'b', 'c', 'd']
+  const snapshot = ids.slice()
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'a', 'c', 'before')), ['b', 'a', 'c', 'd'])
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'a', 'c', 'after')), ['b', 'c', 'a', 'd'])
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'd', 'a', 'before')), ['d', 'a', 'b', 'c'])
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'd', 'a', 'after')), ['a', 'd', 'b', 'c'])
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'b', 'c', 'after')), ['a', 'c', 'b', 'd'])
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'b', 'b', 'after')), ids)
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'x', 'a', 'before')), ids)
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'a', 'x', 'before')), ids)
+  assert.deepEqual(plain(api.workspaceMoveKey(ids, 'a', 'c', 'other')), ['b', 'a', 'c', 'd'])
+  assert.deepEqual(plain(api.workspaceMoveKey(null, 'a', 'b', 'before')), [])
+  assert.deepEqual(plain(api.workspaceMoveKey([], 'a', 'b', 'before')), [])
+  assert.deepEqual(plain(api.workspaceMoveKey(['a'], 'a', 'a', 'before')), ['a'])
+  assert.deepEqual(ids, snapshot)
+
+  const registry = {
+    version: 1,
+    custom: [],
+    names: [],
+    hidden: ['d:/work/hidden'],
+    order: ['d:/work/a', 'd:/work/b', 'd:/work/c'],
+    defaultCwd: '',
+  }
+  const moved = api.workspaceRegistryReorder(registry, api.workspaceMoveKey(registry.order, 'd:/work/a', 'd:/work/c', 'after'))
+  assert.deepEqual(plain(moved.order), ['d:/work/b', 'd:/work/c', 'd:/work/a'])
+  assert.deepEqual(registry.order, ['d:/work/a', 'd:/work/b', 'd:/work/c'])
 })
