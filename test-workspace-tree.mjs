@@ -9,7 +9,7 @@ const start = source.indexOf('function workspaceParentKey(')
 const end = source.indexOf('function workspaceMenuOptionLabel(', start)
 assert.ok(start >= 0 && end > start, 'workspace tree helper block must exist in client source')
 const snippet = source.slice(start, end) + `
-globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems }
+globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems, workspaceSearchOptions, workspaceAncestorIds }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-workspace-tree-helpers.js' })
@@ -177,4 +177,55 @@ test('workspaceTreeItems: keeps unrelated prefixes flat, supports roots and igno
   ])), [{ id: 'C:/work', label: 'first', depth: 0, parentId: '', hasChildren: false, expanded: true }])
   assert.deepEqual(plain(api.workspaceTreeItems(null)), [])
   assert.deepEqual(plain(api.workspaceTreeItems(undefined)), [])
+})
+
+test('workspaceSearchOptions: matches name and normalized path case-insensitively as flat rows, keeps tree order and ignores invalid entries', () => {
+  const options = [
+    null,
+    { id: '', text: 'empty', description: 'D:/work/empty' },
+    { id: 'D:/work/a/deep', text: 'deep', description: 'D:/work/a/deep' },
+    { id: 'D:/work/b', text: 'bee', description: 'D:/work/b' },
+    { id: 'D:/work', text: 'work', description: 'D:/work' },
+    { id: 'D:/work/a', text: 'app', description: 'D:/work/a' },
+    { id: 'D:/work/a', text: 'duplicate', description: 'D:/work/duplicate' },
+  ]
+  const before = plain(options)
+  assert.deepEqual(plain(api.workspaceSearchOptions(options, 'DEEP')).map((item) => [item.id, item.text, item.depth, item.hasChildren, item.expanded, item.parentId]), [
+    ['D:/work/a/deep', 'deep', 0, false, true, ''],
+  ])
+  assert.deepEqual(plain(api.workspaceSearchOptions(options, 'WORK A')).map((item) => item.id), [
+    'D:/work/a', 'D:/work/a/deep',
+  ])
+  assert.deepEqual(plain(api.workspaceSearchOptions(options, 'WORK\\B')).map((item) => item.id), ['D:/work/b'])
+  assert.deepEqual(plain(api.workspaceSearchOptions(options, 'bee D:/WORK')).map((item) => item.id), ['D:/work/b'])
+  assert.deepEqual(plain(api.workspaceSearchOptions(options, 'missing')).map((item) => item.id), [])
+  for (const query of ['', '   ', null, undefined, 42]) {
+    assert.deepEqual(plain(api.workspaceSearchOptions(options, query)).map((item) => [item.id, item.text, item.depth, item.parentId]), [
+      ['D:/work', 'work', 0, ''],
+      ['D:/work/b', 'bee', 0, ''],
+      ['D:/work/a', 'app', 0, ''],
+      ['D:/work/a/deep', 'deep', 0, ''],
+    ])
+  }
+  assert.deepEqual(plain(options), before)
+  assert.deepEqual(plain(api.workspaceSearchOptions(null, 'x')), [])
+})
+
+test('workspaceAncestorIds: returns ancestors nearest parent first and ignores unknown or invalid ids', () => {
+  const options = [
+    { id: 'D:/work/a/deep', text: 'deep' },
+    { id: 'D:/work/b', text: 'bee' },
+    { id: 'D:/work', text: 'work' },
+    { id: 'D:/work/a', text: 'app' },
+    { id: 'D:/other/x', text: 'x' },
+  ]
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 'D:/work/a/deep')), ['D:/work/a', 'D:/work'])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 'D:/work/a')), ['D:/work'])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 'D:/work')), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 'D:/other/x')), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 'D:/missing')), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, '')), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, null)), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(options, 42)), [])
+  assert.deepEqual(plain(api.workspaceAncestorIds(null, 'D:/work/a')), [])
 })

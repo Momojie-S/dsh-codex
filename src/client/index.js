@@ -101,6 +101,7 @@ const CSS = `
 .cdx-workspace-tree-select { display:flex; align-items:center; gap:6px; width:100%; min-width:0; }
 .cdx-workspace-tree-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-workspace-tree-check { flex:none; width:14px; height:14px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-workspace-search-empty { padding:10px 8px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); text-align:center; }
 .cdx-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-width:28px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
 .cdx-icon-btn.cdx-icon-btn { width:30px; height:30px; min-width:30px; padding:0; background:transparent; border:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
@@ -2182,6 +2183,33 @@ function workspaceTreeItems(options, collapsedIds = []) {
   return result
 }
 
+function workspaceSearchOptions(options, query) {
+  const tree = workspaceTreeItems(options, [])
+  const flatten = (option) => ({ ...option, depth: 0, parentId: '', hasChildren: false, expanded: true })
+  const raw = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  if (raw === '') return tree.map(flatten)
+  const terms = raw.split(/\s+/).filter(Boolean).map((term) => term.replace(/\\/g, '/'))
+  return tree.filter((option) => {
+    const text = typeof option.text === 'string' ? option.text.toLowerCase() : ''
+    const description = typeof option.description === 'string' ? option.description.toLowerCase().replace(/\\/g, '/') : ''
+    const haystack = `${text}\n${description}`
+    return terms.every((term) => haystack.includes(term))
+  }).map(flatten)
+}
+
+function workspaceAncestorIds(options, id) {
+  if (typeof id !== 'string' || id === '') return []
+  const tree = workspaceTreeItems(options, [])
+  const parentById = new Map(tree.map((option) => [option.id, option.parentId]))
+  const ancestors = []
+  let parent = parentById.get(id) || ''
+  while (parent !== '' && !ancestors.includes(parent)) {
+    ancestors.push(parent)
+    parent = parentById.get(parent) || ''
+  }
+  return ancestors
+}
+
 function workspaceMenuOptionLabel(text, depth, icon) {
   const safeDepth = Number.isFinite(depth) && depth > 0 ? Math.floor(depth) : 0
   return h('span', { className: 'cdx-workspace-menu-label' },
@@ -2606,12 +2634,17 @@ function MenuPicker({ value, options, onChange, ariaLabel, icon, display, classN
 function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display }) {
   const [open, setOpen] = useState(false)
   const [collapsedIds, setCollapsedIds] = useState([])
+  const [query, setQuery] = useState('')
   const list = Array.isArray(options) ? options : []
+  const searching = typeof query === 'string' && query.trim() !== ''
   const current = value === WORKSPACE_ALL_OPTION_ID ? null : (list.find((option) => option.id === value) || null)
   const title = value === WORKSPACE_ALL_OPTION_ID
     ? '显示所有工作区的会话；新对话使用默认工作区（未设置时用默认工作目录）'
     : ((current && current.description) || ariaLabel)
-  const rows = useMemo(() => workspaceTreeItems(list, collapsedIds), [list, collapsedIds])
+  const rows = useMemo(
+    () => (searching ? workspaceSearchOptions(list, query) : workspaceTreeItems(list, collapsedIds)),
+    [list, collapsedIds, searching, query],
+  )
   const anchor = h('button', {
     type: 'button',
     className: `cdx-picker-trigger${open ? ' open' : ''} cdx-workspace-picker`,
@@ -2619,12 +2652,22 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
     'aria-haspopup': 'menu',
     'aria-expanded': open,
     title,
-    onClick: () => setOpen(!open),
+    onClick: () => {
+      if (open) setQuery('')
+      setOpen(!open)
+    },
   },
     h('span', { className: 'cdx-picker-icon', 'aria-hidden': true }, icon),
     h('span', { className: 'cdx-picker-label' }, display),
     h(P.IconChevronDownOutlineRegular, { size: 12, className: `cdx-picker-chevron${open ? ' open' : ''}` }))
   const choose = (id) => {
+    const ancestors = workspaceAncestorIds(list, id)
+    if (ancestors.length > 0) {
+      setCollapsedIds((previous) => (previous.some((parentId) => ancestors.includes(parentId))
+        ? previous.filter((parentId) => !ancestors.includes(parentId))
+        : previous))
+    }
+    setQuery('')
     setOpen(false)
     if (id !== value) onChange(id)
   }
@@ -2640,7 +2683,7 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
     label: '管理工作区…',
     icon: h(P.IconSlidersTwoOutlineRegular, { size: 16 }),
   }]
-  const children = rows.map((row) => {
+  const renderRow = (row, showToggle) => {
     const selected = row.id === value
     const toggleLabel = row.expanded ? `折叠 ${row.text}` : `展开 ${row.text}`
     return h('div', {
@@ -2650,7 +2693,7 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
       'data-depth': row.depth,
       style: { paddingLeft: `${row.depth * 12}px` },
     },
-      row.hasChildren ? h('button', {
+      showToggle && row.hasChildren ? h('button', {
         type: 'button',
         className: 'cdx-workspace-tree-toggle',
         tabIndex: -1,
@@ -2672,15 +2715,30 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
         }, h('span', { className: 'cdx-workspace-tree-select' },
           h('span', { className: 'cdx-workspace-tree-text' }, row.text),
           selected ? h(P.IconCheckOutlineRegular, { size: 14, className: 'cdx-workspace-tree-check' }) : null))))
-  })
+  }
+  const children = searching
+    ? (rows.length > 0
+      ? rows.map((row) => renderRow(row, false))
+      : [h('div', { key: 'workspace-search-empty', className: 'cdx-workspace-search-empty', role: 'status' }, '未找到匹配的工作区')])
+    : rows.map((row) => renderRow(row, true))
   return h(P.Menu, {
     open,
     anchor,
-    items: [allItem],
+    items: searching ? [] : [allItem],
     footer,
+    search: {
+      label: '搜索工作区',
+      value: query,
+      onChange: setQuery,
+      clearLabel: query !== '' ? '清除搜索' : undefined,
+      skipAutoFocusOnTouch: true,
+    },
     selectedId: value,
     onSelect: choose,
-    onClose: () => setOpen(false),
+    onClose: () => {
+      setQuery('')
+      setOpen(false)
+    },
     side: 'bottom',
     align: 'start',
     portal: true,
