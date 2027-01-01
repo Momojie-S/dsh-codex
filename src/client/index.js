@@ -4447,7 +4447,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function ConfirmLogoutDialog({ open, busy, onCancel, onConfirm }) {
+function ConfirmLogoutDialog({ open, busy, unavailable, onCancel, onConfirm }) {
   return h(P.Modal, {
     open,
     onClose: busy ? () => {} : onCancel,
@@ -4455,7 +4455,7 @@ function ConfirmLogoutDialog({ open, busy, onCancel, onConfirm }) {
     closeLabel: '关闭',
     footer: [
       h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
-      h(P.Button, { key: 'logout', variant: 'primary', size: 'md', className: 'cdx-danger-primary', disabled: busy, onClick: onConfirm }, busy ? '正在退出…' : '退出登录'),
+      h(P.Button, { key: 'logout', variant: 'primary', size: 'md', className: 'cdx-danger-primary', disabled: busy || unavailable, onClick: onConfirm }, busy ? '正在退出…' : '退出登录'),
     ],
   }, h('div', { className: 'cdx-approval-text' }, '退出登录会清除 Codex 服务端保存的所有登录凭据，并需要重新登录才能继续使用账户。历史对话仍可查看。'))
 }
@@ -5044,13 +5044,19 @@ function useCodexAccount() {
       }
     } catch (error) {
       if (!engine.mounted || connection !== engine.generation || id !== engine.readId) return
-      engine.logoutNotice = false
+      const logoutJustSucceeded = engine.logoutNotice === true
+      engine.completionPending = false
       engine.checked = false
-      if (accountAuthFailure(error)) {
-        engine.needsSignIn = true
-        engine.message = '保存的登录已失效，请重新使用 ChatGPT 登录。'
+      if (logoutJustSucceeded) {
+        engine.message = '已退出登录；但无法检查账户，请稍后重试。'
       } else {
-        engine.message = '无法检查账户，请检查连接或重试。'
+        engine.logoutNotice = false
+        if (accountAuthFailure(error)) {
+          engine.needsSignIn = true
+          engine.message = '保存的登录已失效，请重新使用 ChatGPT 登录。'
+        } else {
+          engine.message = '无法检查账户，请检查连接或重试。'
+        }
       }
     } finally {
       if (engine.mounted && connection === engine.generation && id === engine.readId) {
@@ -9310,8 +9316,9 @@ function CodexPage({ renderFactorySlot } = {}) {
     }),
     h(ConfirmLogoutDialog, {
       open: logoutOpen,
-      busy: codexAccount.state.busy || codexAccount.state.checking || !codexAccount.state.online || Boolean(codexAccount.state.login),
-      onCancel: () => { if (!codexAccount.state.busy) setLogoutOpen(false) },
+      busy: codexAccount.state.busy && codexAccount.state.busyAction === 'logout',
+      unavailable: !codexAccount.state.online || codexAccount.state.checking || Boolean(codexAccount.state.login),
+      onCancel: () => { if (!(codexAccount.state.busy && codexAccount.state.busyAction === 'logout')) setLogoutOpen(false) },
       onConfirm: () => { void confirmLogout() },
     }))
 }
