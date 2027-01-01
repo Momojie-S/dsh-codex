@@ -19,6 +19,7 @@ globalThis.__accountApi = {
   saveAccountDeviceLogin,
   accountStatusText,
   accountSignInActionText,
+  accountLoginRemainingMinutes,
 }
 `
 const context = { URL }
@@ -201,4 +202,23 @@ test('accountStatusText/accountSignInActionText: stable labels for connection, p
   assert.equal(api.accountSignInActionText({ account: { type: 'apiKey' }, needsSignIn: false }), '切换账户')
   assert.equal(api.accountSignInActionText({ account: { type: 'chatgpt' }, needsSignIn: true }), '使用 ChatGPT 登录')
   assert.equal(api.accountSignInActionText({ account: null, needsSignIn: true }), '使用 ChatGPT 登录')
+})
+
+test('accountLoginRemainingMinutes: reports clamped whole-minute remaining validity', () => {
+  const login = deviceLogin({ expiresAt: NOW + api.ACCOUNT_DEVICE_LOGIN_TTL_MS })
+  assert.equal(api.accountLoginRemainingMinutes(login, NOW), 15)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 15 * 60 * 1000 - 1 }), NOW), 15)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 14 * 60 * 1000 }), NOW), 14)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 61_000 }), NOW), 2)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 60_000 }), NOW), 1)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 1 }), NOW), 1)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW }), NOW), 1)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW - 1 }), NOW), 1)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 30 * 60 * 1000 }), NOW), 15)
+  assert.equal(api.accountLoginRemainingMinutes(deviceLogin({ expiresAt: NOW + 30_001 }), NOW + 1), 1)
+  assert.equal(api.accountLoginRemainingMinutes(login, NOW + 15 * 60 * 1000 - 1), 1)
+  for (const value of [null, undefined, 'login', 42, [], { expiresAt: NaN }, { expiresAt: Infinity }, { expiresAt: '123' }]) {
+    assert.equal(api.accountLoginRemainingMinutes(value, NOW), 1, JSON.stringify(value))
+  }
+  assert.equal(api.accountLoginRemainingMinutes(login, NaN), 1)
 })

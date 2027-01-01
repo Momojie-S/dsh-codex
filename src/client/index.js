@@ -1842,6 +1842,12 @@ function accountSignInActionText(state) {
   return '使用 ChatGPT 登录'
 }
 
+function accountLoginRemainingMinutes(login, now = Date.now()) {
+  if (!login || typeof login !== 'object' || !Number.isFinite(login.expiresAt) || !Number.isFinite(now)) return 1
+  const totalMinutes = Math.ceil(ACCOUNT_DEVICE_LOGIN_TTL_MS / 60000)
+  return Math.min(totalMinutes, Math.max(1, Math.ceil((login.expiresAt - now) / 60000)))
+}
+
 function isAbsoluteCwd(value) {
   return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(value)
 }
@@ -4970,6 +4976,7 @@ function useCodexAccount() {
     }
   }
   const [state, setState] = useState(() => accountStateSnapshot(engineRef.current))
+  const [loginClock, setLoginClock] = useState(() => Date.now())
   const publish = () => {
     const engine = engineRef.current
     if (!engine || !engine.mounted) return
@@ -5189,7 +5196,15 @@ function useCodexAccount() {
     return () => clearTimeout(timer)
   }, [state.login])
 
-  return { state, connectionChanged, refresh, start, cancel, copy, notification, observeError }
+  useEffect(() => {
+    if (!state.login) return undefined
+    setLoginClock(Date.now())
+    const timer = setInterval(() => setLoginClock(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [state.login])
+
+  const loginRemainingMinutes = state.login ? accountLoginRemainingMinutes(state.login, loginClock) : 0
+  return { state, loginRemainingMinutes, connectionChanged, refresh, start, cancel, copy, notification, observeError }
 }
 
 // ---------------------------------------------------------------- page
@@ -9168,7 +9183,7 @@ function CodexPage({ renderFactorySlot } = {}) {
             target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer',
             title: '打开 ChatGPT 登录页面',
           }, '打开登录页面'),
-          h('p', { className: 'cdx-account-note' }, '登录码最多 15 分钟内有效。在登录页面输入并授权后，这里会自动检查账户。'),
+          h('p', { className: 'cdx-account-note' }, `登录码有效期还剩 ${codexAccount.loginRemainingMinutes} 分钟。在登录页面输入并授权后，这里会自动检查账户。`),
           h(P.Button, {
             variant: 'ghost', size: 'sm', className: 'cdx-account-cancel',
             disabled: !accountView.online || accountView.busy,
