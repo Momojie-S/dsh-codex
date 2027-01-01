@@ -875,6 +875,38 @@ function TurnModelLabel({ model, models }) {
   return h('span', { className: 'cdx-turn-model', title, 'aria-label': title }, label)
 }
 
+const MODEL_CATALOG_PAGE_LIMIT = 100
+const MODEL_CATALOG_MAX_CURSORS = 100
+
+async function fetchModelCatalog(fetchPage) {
+  if (typeof fetchPage !== 'function') throw new Error('模型目录加载器不可用')
+  const models = new Map()
+  const cursors = new Set()
+  let cursor = ''
+  while (true) {
+    const page = await fetchPage({
+      limit: MODEL_CATALOG_PAGE_LIMIT,
+      includeHidden: false,
+      ...(cursor !== '' ? { cursor } : {}),
+    })
+    if (!page || !Array.isArray(page.data)) throw new Error('模型目录响应无效')
+    for (const model of page.data) {
+      if (!model || typeof model !== 'object' || Array.isArray(model) || typeof model.id !== 'string' || model.id === '') {
+        throw new Error('模型目录条目无效')
+      }
+      if (!model.hidden) models.set(model.id, model)
+    }
+    const next = page.nextCursor
+    if (!next) break
+    if (typeof next !== 'string' || cursors.has(next) || cursors.size >= MODEL_CATALOG_MAX_CURSORS) {
+      throw new Error('模型目录分页游标无效')
+    }
+    cursors.add(next)
+    cursor = next
+  }
+  return [...models.values()]
+}
+
 function normalizeLocalMarkdownPath(value) {
   let candidate = typeof value === 'string' ? value.trim() : ''
   if (candidate === '') return null
@@ -3187,7 +3219,7 @@ function CodexPage() {
     let results
     try {
       results = await Promise.allSettled([
-        rpc('model/list', {}),
+        fetchModelCatalog((params) => rpc('model/list', params)),
         rpc('permissionProfile/list', {}),
         rpc('collaborationMode/list', {}),
       ])
@@ -3196,8 +3228,7 @@ function CodexPage() {
     }
     const [modelResult, profileResult, collabResult] = results
     if (modelResult.status === 'fulfilled') {
-      const value = modelResult.value
-      const data = Array.isArray(value && value.data) ? value.data : []
+      const data = modelResult.value
       modelsRef.current = data
       setModels(data)
       if (data.length > 0) {
