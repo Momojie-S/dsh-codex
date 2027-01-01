@@ -83,6 +83,8 @@ const CSS = `
 .cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-new-btn.cdx-new-btn { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; height:38px; padding:8px 12px; border-radius:12px; font-size:14px; line-height:22px; }
 .cdx-search-row { position:relative; display:flex; align-items:center; width:100%; margin-top:8px; }
+.cdx-search-options { display:flex; align-items:center; gap:6px; margin-top:6px; min-width:0; }
+.cdx-search-options-label { flex:none; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-search { display:flex; width:100%; margin-top:0; flex:1; min-width:0; }
 .cdx-search input { font-size:13px; }
 .cdx-search-row .cdx-search input { padding-right:32px; }
@@ -735,6 +737,34 @@ function splitSearchSnippet(snippet, query) {
   }
   if (cursor < source.length) segments.push({ text: source.slice(cursor), match: false })
   return segments
+}
+
+const SEARCH_SORT_CHOICES = [
+  { id: 'newest', text: '最新在前', description: '按更新时间从新到旧排列。' },
+  { id: 'oldest', text: '最早在前', description: '按更新时间从旧到新排列。' },
+]
+
+function validSearchSort(value) {
+  return value === 'oldest' ? 'oldest' : 'newest'
+}
+
+function searchSortOptions() {
+  return SEARCH_SORT_CHOICES.map((choice) => ({
+    id: choice.id,
+    text: choice.text,
+    label: choice.text,
+    description: choice.description,
+  }))
+}
+
+function searchSortLabel(value) {
+  return validSearchSort(value) === 'oldest' ? '最早在前' : '最新在前'
+}
+
+function compareSearchThreads(a, b, sort) {
+  const left = Number(a && a.updatedAt) || 0
+  const right = Number(b && b.updatedAt) || 0
+  return validSearchSort(sort) === 'oldest' ? left - right : right - left
 }
 
 function searchResultMatches(result) {
@@ -2987,6 +3017,7 @@ function CodexPage() {
   const [serverSearchQuery, setServerSearchQuery] = useState('')
   const [serverSearchLoading, setServerSearchLoading] = useState(false)
   const [serverSearchError, setServerSearchError] = useState('')
+  const [searchSort, setSearchSort] = useState('newest')
   const searchEpochRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [pane, setPane] = useState('list')
@@ -3051,6 +3082,10 @@ function CodexPage() {
     setSearch('')
     const input = searchInputRef.current
     if (input && typeof input.focus === 'function') input.focus()
+  }
+
+  const handleSearchSortChange = (id) => {
+    setSearchSort(validSearchSort(id))
   }
 
   const saveUsageLimitState = () => {
@@ -3330,9 +3365,11 @@ function CodexPage() {
     setServerSearchError('')
     const timer = setTimeout(async () => {
       try {
+        const sort = validSearchSort(searchSort)
+        const sortDirection = sort === 'oldest' ? 'asc' : 'desc'
         const [titleResult, contentResult] = await Promise.all([
-          rpc('thread/list', { limit: 100, sortKey: 'updated_at', searchTerm: query }),
-          rpc('thread/search', { limit: 100, sortKey: 'updated_at', searchTerm: query }),
+          rpc('thread/list', { limit: 100, sortKey: 'updated_at', sortDirection, searchTerm: query }),
+          rpc('thread/search', { limit: 100, sortKey: 'updated_at', sortDirection, searchTerm: query }),
         ])
         if (epoch !== searchEpochRef.current) return
         const data = Array.isArray(titleResult && titleResult.data) ? titleResult.data : []
@@ -3350,7 +3387,7 @@ function CodexPage() {
           if (!previous || (summary.updatedAt || 0) > (previous.updatedAt || 0)) byId.set(summary.id, summary)
           if (match.snippet !== '') snippets.set(summary.id, match.snippet)
         }
-        setServerSearchResults([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        setServerSearchResults([...byId.values()].sort((a, b) => compareSearchThreads(a, b, sort)))
         setServerSearchSnippets(snippets)
         setServerSearchQuery(query)
       } catch (error) {
@@ -3367,7 +3404,7 @@ function CodexPage() {
       clearTimeout(timer)
       if (searchEpochRef.current === epoch) searchEpochRef.current += 1
     }
-  }, [searchQuery])
+  }, [searchQuery, searchSort])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => {
     const id = pinFocusRequestRef.current
@@ -5007,20 +5044,22 @@ function CodexPage() {
     const query = searchQuery
     const q = query.toLowerCase()
     if (q === '') return threads
+    const sort = validSearchSort(searchSort)
     const localMatches = threads.filter((t) => {
       const haystack = [threadTitle(t), t.preview || '', t.cwd || '', t.model || ''].join('\n').toLowerCase()
       return haystack.includes(q)
-    })
+    }).sort((a, b) => compareSearchThreads(a, b, sort))
     if (serverSearchQuery !== query || serverSearchError !== '' || serverSearchResults.length === 0) return localMatches
     const byId = new Map(serverSearchResults.map((t) => [t.id, t]))
     for (const thread of localMatches) {
       const existing = byId.get(thread.id)
       if (!existing || (thread.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(thread.id, thread)
     }
-    return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError])
+    return [...byId.values()].sort((a, b) => compareSearchThreads(a, b, sort))
+  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError, searchSort])
   const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
+  const effectiveThreadSort = searchQuery !== '' ? validSearchSort(searchSort) : 'newest'
 
   const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
   const sidebarRail = !mobileLayout && sidebarCollapsed
@@ -5172,19 +5211,21 @@ function CodexPage() {
   const pendingThreads = useMemo(
     () => filteredThreads
       .filter((t) => pendingThreadCounts.has(t.id))
-      .sort((a, b) => (Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id))) || ((b.updatedAt || 0) - (a.updatedAt || 0))),
-    [filteredThreads, pendingThreadCounts, pinnedSet])
+      .sort((a, b) => (Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id))) || compareSearchThreads(a, b, effectiveThreadSort)),
+    [filteredThreads, pendingThreadCounts, pinnedSet, effectiveThreadSort])
   const nonPendingThreads = useMemo(
     () => filteredThreads.filter((t) => !pendingThreadCounts.has(t.id)),
     [filteredThreads, pendingThreadCounts])
   const pinnedThreads = useMemo(
-    () => nonPendingThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-    [nonPendingThreads, pinnedSet])
+    () => nonPendingThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => compareSearchThreads(a, b, effectiveThreadSort)),
+    [nonPendingThreads, pinnedSet, effectiveThreadSort])
   const normalThreads = useMemo(() => nonPendingThreads.filter((t) => !pinnedSet.has(t.id)), [nonPendingThreads, pinnedSet])
+  const normalGroups = groupThreads(normalThreads)
+  const orderedNormalGroups = effectiveThreadSort === 'oldest' ? [...normalGroups].reverse() : normalGroups
   const groups = [
     ...(pendingThreads.length > 0 ? [{ label: '待处理', items: pendingThreads }] : []),
     ...(pinnedThreads.length > 0 ? [{ label: '置顶', items: pinnedThreads }] : []),
-    ...groupThreads(normalThreads),
+    ...orderedNormalGroups,
   ]
   const canFork = Boolean(selectedId && activeThread)
 
@@ -5321,6 +5362,17 @@ function CodexPage() {
             icon: h(P.IconCloseOutlineRegular, { size: 14 }),
             onClick: clearSearch,
           }) : null),
+        searchQuery !== '' ? h('div', { className: 'cdx-search-options' },
+          h('span', { className: 'cdx-search-options-label' }, '排序'),
+          h(MenuPicker, {
+            value: searchSort,
+            options: searchSortOptions(),
+            onChange: handleSearchSortChange,
+            icon: h(P.IconChevronsUpDownOutlineRegular, { size: 14 }),
+            ariaLabel: `搜索排序，当前：${searchSortLabel(searchSort)}`,
+            display: searchSortLabel(searchSort),
+            triggerClassName: 'cdx-search-sort-trigger',
+          })) : null,
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
         pending.length > 0 ? h('button', {

@@ -12,6 +12,11 @@ const snippet = source.slice(start, end) + `
 globalThis.__searchApi = {
   normalizeSearchSnippet,
   splitSearchSnippet,
+  SEARCH_SORT_CHOICES,
+  validSearchSort,
+  searchSortOptions,
+  searchSortLabel,
+  compareSearchThreads,
   searchResultMatches,
 }
 `
@@ -54,6 +59,26 @@ test('splitSearchSnippet: highlights literal case-insensitive matches, preserves
   const capped = plain(api.splitSearchSnippet('a'.repeat(60), 'a'))
   assert.equal(capped.filter((part) => part.match).length, 50)
   assert.deepEqual(capped.at(-1), { text: 'a'.repeat(10), match: false })
+})
+
+test('search sort helpers: stable choices, newest fallback and ascending/descending updatedAt comparison', () => {
+  const options = plain(api.searchSortOptions())
+  assert.deepEqual(options.map((option) => option.id), ['newest', 'oldest'])
+  assert.deepEqual(options.map((option) => option.text), ['最新在前', '最早在前'])
+  assert.deepEqual(options.map((option) => option.label), ['最新在前', '最早在前'])
+  assert.deepEqual(options.map((option) => option.description), ['按更新时间从新到旧排列。', '按更新时间从旧到新排列。'])
+  assert.notEqual(api.searchSortOptions(), api.searchSortOptions())
+  assert.equal(api.validSearchSort('oldest'), 'oldest')
+  for (const value of ['newest', '', ' oldest ', 'OLDEST', null, undefined, 1]) {
+    assert.equal(api.validSearchSort(value), 'newest')
+  }
+  assert.equal(api.searchSortLabel('oldest'), '最早在前')
+  assert.equal(api.searchSortLabel('newest'), '最新在前')
+  assert.equal(api.searchSortLabel('unknown'), '最新在前')
+  const rows = [{ id: 'a', updatedAt: 100 }, { id: 'b', updatedAt: 300 }, { id: 'c', updatedAt: 100 }, { id: 'd' }]
+  assert.deepEqual(plain([...rows].sort((a, b) => api.compareSearchThreads(a, b, 'newest')).map((row) => row.id)), ['b', 'a', 'c', 'd'])
+  assert.deepEqual(plain([...rows].sort((a, b) => api.compareSearchThreads(a, b, 'oldest')).map((row) => row.id)), ['d', 'a', 'c', 'b'])
+  assert.deepEqual(plain(rows.map((row) => row.id)), ['a', 'b', 'c', 'd'])
 })
 
 test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {
