@@ -371,7 +371,7 @@ const CSS = `
 .cdx-account-title { margin:0; font-size:13px; line-height:20px; font-weight:600; color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-account-status { margin:0; font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary,#61666b); overflow-wrap:anywhere; }
 .cdx-account-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
-.cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
+.cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-logout.cdx-account-logout, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
 .cdx-account-login { display:flex; flex-direction:column; align-items:flex-start; gap:8px; min-width:0; padding:10px 12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); }
 .cdx-account-code-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
 .cdx-account-code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:16px; line-height:24px; font-weight:600; letter-spacing:.5px; padding:3px 8px; border-radius:8px; background:var(--dsw-alias-bg-layer-2,#f5f6f8); color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; user-select:all; -webkit-user-select:all; }
@@ -555,7 +555,7 @@ const CSS = `
   .cdx-settings-row-control .cdx-picker-trigger { max-width:100%; }
   .cdx-settings-cwd-btn.cdx-settings-cwd-btn { height:34px; min-height:34px; padding:0 14px; font-size:13px; }
   .cdx-account-section { padding:11px 0 2px; }
-  .cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
+  .cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-logout.cdx-account-logout, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-account-code { font-size:20px; line-height:28px; }
   .cdx-account-banner-btn.cdx-account-banner-btn { height:34px; min-height:34px; padding:0 12px; font-size:13px; }
   .cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; max-width:none; min-width:0; height:40px; padding:0 10px; }
@@ -1837,7 +1837,7 @@ function accountStatusText(state) {
 }
 
 function accountSignInActionText(state) {
-  if (state && state.busy && !state.login) return '正在获取登录码…'
+  if (state && state.busy && (state.busyAction === undefined || state.busyAction === 'start') && !state.login) return '正在获取登录码…'
   if (state && state.account && !state.needsSignIn) return '切换账户'
   return '使用 ChatGPT 登录'
 }
@@ -4447,6 +4447,19 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
+function ConfirmLogoutDialog({ open, busy, onCancel, onConfirm }) {
+  return h(P.Modal, {
+    open,
+    onClose: busy ? () => {} : onCancel,
+    title: '退出登录',
+    closeLabel: '关闭',
+    footer: [
+      h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
+      h(P.Button, { key: 'logout', variant: 'primary', size: 'md', className: 'cdx-danger-primary', disabled: busy, onClick: onConfirm }, busy ? '正在退出…' : '退出登录'),
+    ],
+  }, h('div', { className: 'cdx-approval-text' }, '退出登录会清除 Codex 服务端保存的所有登录凭据，并需要重新登录才能继续使用账户。历史对话仍可查看。'))
+}
+
 function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentWorkspaceId = '', canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onRestoreAll, onResetOrder, onClose, renderFactorySlot }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
@@ -4947,6 +4960,7 @@ function accountStateSnapshot(engine) {
   return {
     online: engine.online,
     busy: engine.busy,
+    busyAction: engine.busyAction,
     checking: engine.checking,
     checked: engine.checked,
     account: engine.account,
@@ -4965,6 +4979,7 @@ function useCodexAccount() {
       generation: 0,
       readId: 0,
       busy: false,
+      busyAction: '',
       checking: false,
       account: null,
       checked: false,
@@ -4973,6 +4988,7 @@ function useCodexAccount() {
       login: loadAccountDeviceLogin(accountSessionStorageObject(), Date.now()),
       completionPending: false,
       earlyCompletions: new Map(),
+      logoutNotice: false,
     }
   }
   const [state, setState] = useState(() => accountStateSnapshot(engineRef.current))
@@ -5012,15 +5028,23 @@ function useCodexAccount() {
       const activeLogin = engine.login
       const restored = activeLogin && !engine.needsSignIn && next && next.type === 'chatgpt'
         && (activeLogin.previouslyUnavailable || (next.email || null) !== (activeLogin.previousEmail || null))
+      const hadLogoutNotice = engine.logoutNotice === true
       if (engine.completionPending || restored) {
+        engine.logoutNotice = false
         engine.completionPending = false
         clearLogin(engine)
         engine.message = engine.needsSignIn ? '登录未能连接账户，请重试。' : '登录完成，可以返回对话。'
+      } else if (hadLogoutNotice && !next) {
+        engine.message = '已退出登录；需要时可以重新登录。'
+      } else if (hadLogoutNotice) {
+        engine.logoutNotice = false
+        if (!activeLogin) engine.message = ''
       } else if (!activeLogin) {
         engine.message = ''
       }
     } catch (error) {
       if (!engine.mounted || connection !== engine.generation || id !== engine.readId) return
+      engine.logoutNotice = false
       engine.checked = false
       if (accountAuthFailure(error)) {
         engine.needsSignIn = true
@@ -5039,6 +5063,7 @@ function useCodexAccount() {
     const engine = engineRef.current
     if (!engine || !engine.mounted || !engine.login || !params || params.loginId !== engine.login.loginId) return
     clearLogin(engine)
+    engine.logoutNotice = false
     if (params.success) {
       engine.message = '登录已完成，正在检查账户…'
       void refresh({ completed: true })
@@ -5057,7 +5082,9 @@ function useCodexAccount() {
     engine.readId += 1
     engine.checking = false
     engine.busy = true
+    engine.busyAction = 'start'
     engine.completionPending = false
+    engine.logoutNotice = false
     engine.earlyCompletions.clear()
     engine.message = '正在获取登录码…'
     publish()
@@ -5085,6 +5112,7 @@ function useCodexAccount() {
     } finally {
       if (engine.mounted && connection === engine.generation) {
         engine.busy = false
+        engine.busyAction = ''
         engine.earlyCompletions.clear()
         publish()
       }
@@ -5096,6 +5124,7 @@ function useCodexAccount() {
     const current = engine.login
     const connection = engine.generation
     engine.busy = true
+    engine.busyAction = 'cancel'
     publish()
     try {
       await rpc('account/login/cancel', { loginId: current.loginId })
@@ -5113,6 +5142,39 @@ function useCodexAccount() {
     } finally {
       if (engine.mounted && connection === engine.generation) {
         engine.busy = false
+        engine.busyAction = ''
+        publish()
+      }
+    }
+  }
+  const logout = async () => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.online || engine.busy || engine.checking || engine.login) return false
+    if (!engine.account && !engine.needsSignIn) return false
+    const connection = engine.generation
+    engine.busy = true
+    engine.busyAction = 'logout'
+    engine.message = '正在退出登录…'
+    publish()
+    try {
+      await rpc('account/logout', {})
+      if (!engine.mounted || connection !== engine.generation) return false
+      engine.account = null
+      engine.checked = false
+      engine.needsSignIn = false
+      engine.logoutNotice = true
+      engine.message = '已退出登录；需要时可以重新登录。'
+      void refresh()
+      return true
+    } catch (error) {
+      if (!engine.mounted || connection !== engine.generation) return false
+      const message = error instanceof Error ? error.message : String(error)
+      engine.message = `无法退出登录：${message}`
+      return false
+    } finally {
+      if (engine.mounted && connection === engine.generation) {
+        engine.busy = false
+        engine.busyAction = ''
         publish()
       }
     }
@@ -5163,6 +5225,7 @@ function useCodexAccount() {
     engine.generation += 1
     engine.readId += 1
     engine.busy = false
+    engine.busyAction = ''
     engine.checking = false
     if (!engine.online) {
       engine.checked = false
@@ -5204,7 +5267,7 @@ function useCodexAccount() {
   }, [state.login])
 
   const loginRemainingMinutes = state.login ? accountLoginRemainingMinutes(state.login, loginClock) : 0
-  return { state, loginRemainingMinutes, connectionChanged, refresh, start, cancel, copy, notification, observeError }
+  return { state, loginRemainingMinutes, connectionChanged, refresh, start, cancel, logout, copy, notification, observeError }
 }
 
 // ---------------------------------------------------------------- page
@@ -5353,6 +5416,7 @@ function CodexPage({ renderFactorySlot } = {}) {
   const [pane, setPane] = useState('list')
   const [renameOpen, setRenameOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [logoutOpen, setLogoutOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [cwdOpen, setCwdOpen] = useState(false)
   const [cwdDialogId, setCwdDialogId] = useState(null)
@@ -7753,6 +7817,11 @@ function CodexPage({ renderFactorySlot } = {}) {
     }
   }
 
+  const confirmLogout = async () => {
+    await codexAccount.logout()
+    setLogoutOpen(false)
+  }
+
   // auto-grow textarea
   useEffect(() => {
     const el = textareaRef.current
@@ -9169,7 +9238,13 @@ function CodexPage({ renderFactorySlot } = {}) {
             disabled: !accountView.online || accountView.busy || accountView.checking,
             title: '重新检查账户状态',
             onClick: () => { void codexAccount.refresh() },
-          }, accountView.checking ? '正在检查…' : '检查账户')),
+          }, accountView.checking ? '正在检查…' : '检查账户'),
+          accountView.account ? h(P.Button, {
+            variant: 'ghost', size: 'sm', className: 'cdx-danger-btn cdx-account-logout',
+            disabled: !accountView.online || accountView.busy || accountView.checking || Boolean(accountView.login),
+            title: '退出 OpenAI 账户登录',
+            onClick: () => setLogoutOpen(true),
+          }, '退出登录') : null),
         accountView.login ? h('div', { className: 'cdx-account-login' },
           h('div', { className: 'cdx-account-code-row' },
             h('code', { className: 'cdx-account-code', 'aria-label': 'ChatGPT 登录码' }, accountView.login.userCode),
@@ -9232,6 +9307,12 @@ function CodexPage({ renderFactorySlot } = {}) {
       busy: threadActionBusy,
       onCancel: () => { if (!threadActionBusy) setDeleteOpen(false) },
       onConfirm: () => { void deleteThread() },
+    }),
+    h(ConfirmLogoutDialog, {
+      open: logoutOpen,
+      busy: codexAccount.state.busy || codexAccount.state.checking || !codexAccount.state.online || Boolean(codexAccount.state.login),
+      onCancel: () => { if (!codexAccount.state.busy) setLogoutOpen(false) },
+      onConfirm: () => { void confirmLogout() },
     }))
 }
 

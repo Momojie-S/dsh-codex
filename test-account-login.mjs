@@ -197,6 +197,10 @@ test('accountStatusText/accountSignInActionText: stable labels for connection, p
 
   assert.equal(api.accountSignInActionText(null), '使用 ChatGPT 登录')
   assert.equal(api.accountSignInActionText({ busy: true }), '正在获取登录码…')
+  assert.equal(api.accountSignInActionText({ busy: true, busyAction: 'start' }), '正在获取登录码…')
+  assert.equal(api.accountSignInActionText({ busy: true, busyAction: 'logout', account: { type: 'chatgpt' }, needsSignIn: false }), '切换账户')
+  assert.equal(api.accountSignInActionText({ busy: true, busyAction: 'cancel', needsSignIn: true }), '使用 ChatGPT 登录')
+  assert.equal(api.accountSignInActionText({ busy: true, busyAction: 'logout' }), '使用 ChatGPT 登录')
   assert.equal(api.accountSignInActionText({ busy: true, login: { loginId: 'login-1' } }), '使用 ChatGPT 登录')
   assert.equal(api.accountSignInActionText({ account: { type: 'chatgpt' }, needsSignIn: false }), '切换账户')
   assert.equal(api.accountSignInActionText({ account: { type: 'apiKey' }, needsSignIn: false }), '切换账户')
