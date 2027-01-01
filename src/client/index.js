@@ -102,6 +102,7 @@ const CSS = `
 .cdx-thread-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-search-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-search-snippet mark { padding:0; border-radius:2px; background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 18%, transparent); color:inherit; }
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-meta > .cdx-thread-activity { display:inline-flex; align-items:center; gap:4px; flex:none; overflow:visible; text-overflow:clip; white-space:nowrap; color:var(--dsw-alias-state-success-primary,#15803d); }
@@ -711,6 +712,29 @@ function saveChatPrefs(prefs) {
 function normalizeSearchSnippet(value) {
   if (typeof value !== 'string') return ''
   return value.replace(/\s+/g, ' ').trim()
+}
+
+function splitSearchSnippet(snippet, query) {
+  const source = normalizeSearchSnippet(snippet)
+  if (source === '') return []
+  const needle = typeof query === 'string' ? query.trim() : ''
+  if (needle === '') return [{ text: source, match: false }]
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  const segments = []
+  let cursor = 0
+  let marks = 0
+  let found = pattern.exec(source)
+  while (found !== null && marks < 50) {
+    const start = found.index
+    const text = found[0]
+    if (start > cursor) segments.push({ text: source.slice(cursor, start), match: false })
+    segments.push({ text, match: true })
+    cursor = start + text.length
+    marks += 1
+    found = pattern.exec(source)
+  }
+  if (cursor < source.length) segments.push({ text: source.slice(cursor), match: false })
+  return segments
 }
 
 function searchResultMatches(result) {
@@ -5335,7 +5359,10 @@ function CodexPage() {
               },
                 h('span', { className: 'cdx-thread-main' },
                   h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
-                  snippet !== '' ? h('span', { className: 'cdx-search-snippet', title: snippet }, snippet) : null,
+                  snippet !== '' ? h('span', { className: 'cdx-search-snippet', title: snippet },
+                    splitSearchSnippet(snippet, searchQuery).map((part, index) => part.match
+                      ? h('mark', { key: `search-mark-${index}` }, part.text)
+                      : part.text)) : null,
                   h('span', { className: 'cdx-thread-meta' },
                     pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
                     thread.model ? h('span', null, thread.model) : null,

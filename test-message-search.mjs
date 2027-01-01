@@ -11,6 +11,7 @@ assert.ok(start >= 0 && end > start, 'message-search helper block must exist in 
 const snippet = source.slice(start, end) + `
 globalThis.__searchApi = {
   normalizeSearchSnippet,
+  splitSearchSnippet,
   searchResultMatches,
 }
 `
@@ -31,6 +32,28 @@ test('normalizeSearchSnippet: collapses whitespace and rejects non-string values
   for (const value of [null, undefined, 42, true, {}, ['snippet']]) {
     assert.equal(api.normalizeSearchSnippet(value), '')
   }
+})
+
+test('splitSearchSnippet: highlights literal case-insensitive matches, preserves source casing and caps at 50 marks', () => {
+  assert.deepEqual(plain(api.splitSearchSnippet('', 'alpha')), [])
+  assert.deepEqual(plain(api.splitSearchSnippet('   ', 'alpha')), [])
+  assert.deepEqual(plain(api.splitSearchSnippet('Alpha', '   ')), [{ text: 'Alpha', match: false }])
+  assert.deepEqual(plain(api.splitSearchSnippet('Alpha', null)), [{ text: 'Alpha', match: false }])
+  assert.deepEqual(plain(api.splitSearchSnippet('  Alpha\nand   alpha plus ALPHA ', 'alpha')), [
+    { text: 'Alpha', match: true },
+    { text: ' and ', match: false },
+    { text: 'alpha', match: true },
+    { text: ' plus ', match: false },
+    { text: 'ALPHA', match: true },
+  ])
+  assert.deepEqual(plain(api.splitSearchSnippet('报价 (USD) [x] 12.5+', '(USD)')), [
+    { text: '报价 ', match: false },
+    { text: '(USD)', match: true },
+    { text: ' [x] 12.5+', match: false },
+  ])
+  const capped = plain(api.splitSearchSnippet('a'.repeat(60), 'a'))
+  assert.equal(capped.filter((part) => part.match).length, 50)
+  assert.deepEqual(capped.at(-1), { text: 'a'.repeat(10), match: false })
 })
 
 test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {
