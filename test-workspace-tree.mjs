@@ -5,11 +5,14 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('./src/client/index.js', import.meta.url), 'utf8')
+const moveStart = source.indexOf('function workspaceMoveKey(')
+const moveEnd = source.indexOf('function workspaceRegistryResetOrder(', moveStart)
 const start = source.indexOf('function workspaceParentKey(')
 const end = source.indexOf('function workspaceMenuOptionLabel(', start)
+assert.ok(moveStart >= 0 && moveEnd > moveStart, 'workspace move helper block must exist in client source')
 assert.ok(start >= 0 && end > start, 'workspace tree helper block must exist in client source')
-const snippet = source.slice(start, end) + `
-globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems, workspaceSiblingKeys, workspaceSearchOptions, workspaceAncestorIds }
+const snippet = source.slice(moveStart, moveEnd) + '\n' + source.slice(start, end) + `
+globalThis.__workspaceTreeApi = { workspaceMoveKey, workspaceParentKey, workspaceTreeItems, workspaceSiblingKeys, workspaceSearchOptions, workspaceAncestorIds, workspaceExpandForIds }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-workspace-tree-helpers.js' })
@@ -196,6 +199,52 @@ test('workspaceSiblingKeys: returns visible same-parent siblings in tree order o
   const collapsed = api.workspaceTreeItems(options, ['D:/work'])
   assert.deepEqual(plain(api.workspaceSiblingKeys(collapsed, 'D:/work')), ['D:/work'])
   assert.deepEqual(plain(api.workspaceSiblingKeys(collapsed, 'D:/work/a')), [])
+})
+
+test('workspaceExpandForIds: removes target ids and existing ancestors from collapsed ids without mutating input', () => {
+  const options = [
+    { id: 'D:/root/a', label: 'a' },
+    { id: 'D:/root/a/deep', label: 'deep' },
+    { id: 'D:/root/b', label: 'b' },
+    { id: 'D:/root', label: 'root' },
+    { id: 'D:/root/b/x', label: 'x' },
+    { id: 'D:/root/hidden-parent/child', label: 'child' },
+  ]
+  const collapsed = ['D:/root', 'D:/root/a', 'D:/root/b', 'D:/other', '']
+  assert.deepEqual(plain(api.workspaceExpandForIds(collapsed, options, 'D:/root/a/deep')), ['D:/root/b', 'D:/other'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(collapsed, options, 'D:/root/a/hidden')), ['D:/root/b', 'D:/other'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a', 'D:/root/a/hidden', 'D:/root/b'], options, 'D:/root/a/hidden')), ['D:/root/b'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a', 'D:/root/b'], options, 'D:/root/missing/deep/deeper')), ['D:/root/a', 'D:/root/b'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a', 'D:/root/hidden-parent', 'D:/root/b'], options, 'D:/root/hidden-parent')), ['D:/root/a', 'D:/root/b'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a', 'D:/root/b'], options, 'D:/root/a')), ['D:/root/b'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a', 'D:/root/b'], options, ['D:/root/a/deep', 'D:/root/b/x'])), [])
+  assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a'], options, [null, '', 'D:/missing'])), ['D:/root', 'D:/root/a'])
+  assert.deepEqual(plain(api.workspaceExpandForIds(null, options, 'D:/root/a')), [])
+  assert.deepEqual(collapsed, ['D:/root', 'D:/root/a', 'D:/root/b', 'D:/other', ''])
+})
+
+test('workspaceMoveKey + workspaceTreeItems: reorders only the target sibling group and keeps other groups intact', () => {
+  const options = [
+    { id: 'D:/root/p1', label: 'p1' },
+    { id: 'D:/root/p1/c1', label: 'c1' },
+    { id: 'D:/root/p1/c2', label: 'c2' },
+    { id: 'D:/root/p2', label: 'p2' },
+    { id: 'D:/root/p2/d1', label: 'd1' },
+    { id: 'D:/root/p2/d2', label: 'd2' },
+    { id: 'D:/root', label: 'root' },
+  ]
+  const ids = options.map((option) => option.id)
+  const byId = new Map(options.map((option) => [option.id, option]))
+  const treeIds = (orderedIds) => plain(api.workspaceTreeItems(orderedIds.map((id) => byId.get(id)))).map((item) => item.id)
+  assert.deepEqual(treeIds(ids), [
+    'D:/root', 'D:/root/p1', 'D:/root/p1/c1', 'D:/root/p1/c2', 'D:/root/p2', 'D:/root/p2/d1', 'D:/root/p2/d2',
+  ])
+  assert.deepEqual(treeIds(api.workspaceMoveKey(ids, 'D:/root/p1/c2', 'D:/root/p1/c1', 'before')), [
+    'D:/root', 'D:/root/p1', 'D:/root/p1/c2', 'D:/root/p1/c1', 'D:/root/p2', 'D:/root/p2/d1', 'D:/root/p2/d2',
+  ])
+  assert.deepEqual(treeIds(api.workspaceMoveKey(ids, 'D:/root/p2', 'D:/root/p1', 'before')), [
+    'D:/root', 'D:/root/p2', 'D:/root/p2/d1', 'D:/root/p2/d2', 'D:/root/p1', 'D:/root/p1/c1', 'D:/root/p1/c2',
+  ])
 })
 
 test('workspaceSearchOptions: matches name and normalized path case-insensitively as flat rows, keeps tree order and ignores invalid entries', () => {

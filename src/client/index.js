@@ -2265,6 +2265,26 @@ function workspaceAncestorIds(options, id) {
   return ancestors
 }
 
+function workspaceExpandForIds(collapsedIds, options, ids) {
+  const collapsed = new Set((Array.isArray(collapsedIds) ? collapsedIds : []).filter((id) => typeof id === 'string' && id !== ''))
+  const existing = new Set((Array.isArray(options) ? options : [])
+    .filter((option) => option && typeof option.id === 'string' && option.id !== '')
+    .map((option) => option.id))
+  const targets = Array.isArray(ids) ? ids : [ids]
+  for (const id of targets) {
+    if (typeof id !== 'string' || id === '') continue
+    collapsed.delete(id)
+    let parent = workspaceParentKey(id)
+    const visited = new Set()
+    while (parent !== '' && !visited.has(parent)) {
+      visited.add(parent)
+      if (existing.has(parent)) collapsed.delete(parent)
+      parent = workspaceParentKey(parent)
+    }
+  }
+  return Array.from(collapsed)
+}
+
 function workspaceMenuOptionLabel(text, depth, icon) {
   const safeDepth = Number.isFinite(depth) && depth > 0 ? Math.floor(depth) : 0
   return h('span', { className: 'cdx-workspace-menu-label' },
@@ -4589,6 +4609,9 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
       try { target.focus({ preventScroll: true }) } catch { target.focus() }
     }
   }, [options, renameKey, filterQuery])
+  const expandCollapsedFor = (ids) => {
+    setCollapsedIds((current) => workspaceExpandForIds(current, options, ids))
+  }
   const attemptAdd = (draft) => {
     const raw = typeof draft === 'string' ? draft : ''
     const error = onAdd(raw)
@@ -4605,6 +4628,8 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
       }
       return error
     }
+    const addedId = workspacePathKey(raw.trim())
+    if (addedId !== '') expandCollapsedFor(addedId)
     setAddDraft('')
     setAddError('')
     if (filterActive) setFilterQuery('')
@@ -4642,10 +4667,12 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
     onRemove(option)
   }
   const restoreOption = (item) => {
+    expandCollapsedFor(item.id)
     pendingFocusRef.current = { id: item.id, action: 'rename' }
     onRestore(item.id)
   }
   const restoreAllOptions = () => {
+    expandCollapsedFor(hiddenWorkspaces.map((item) => item.id))
     pendingFocusRef.current = { action: 'filter' }
     onRestoreAll()
   }
@@ -4707,14 +4734,14 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
     if (sourceId !== option.id) {
       const source = rows.find((row) => row.id === sourceId)
       if (!source || source.parentId !== option.parentId) {
-        setDropTarget((current) => (current === null ? current : null))
+        setDropTarget(null)
         return
       }
     }
     event.preventDefault()
     try { event.dataTransfer.dropEffect = 'move' } catch { /* ignore */ }
     if (sourceId === option.id) {
-      setDropTarget((current) => (current === null ? current : null))
+      setDropTarget(null)
       return
     }
     const placement = placementAt(event)
@@ -4837,7 +4864,6 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
         const orderLocked = filterActive
         const showDragHandle = orderLocked ? options.length >= 2 : siblingKeys.length >= 2
         const canDrag = showDragHandle && !orderLocked && !renaming
-        const dragEventsEnabled = showDragHandle && !orderLocked && !renaming
         const dragging = dragKey === option.id
         const placement = dropTarget && dropTarget.id === option.id ? dropTarget.placement : ''
         const toggleLabel = option.expanded ? `折叠 ${option.text}` : `展开 ${option.text}`
@@ -4852,9 +4878,9 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
           'aria-current': isCurrent ? 'true' : undefined,
           'data-dragging': dragging ? '' : undefined,
           'data-drop-target': placement || undefined,
-          onDragOver: dragEventsEnabled ? (event) => dragOverOption(option, event) : undefined,
-          onDragLeave: dragEventsEnabled ? (event) => dragLeaveOption(option, event) : undefined,
-          onDrop: dragEventsEnabled ? (event) => dropOnOption(option, event) : undefined,
+          onDragOver: canDrag ? (event) => dragOverOption(option, event) : undefined,
+          onDragLeave: canDrag ? (event) => dragLeaveOption(option, event) : undefined,
+          onDrop: canDrag ? (event) => dropOnOption(option, event) : undefined,
         },
           showDragHandle && !renaming ? h('span', {
             className: `cdx-wm-drag${orderLocked ? ' is-locked' : ''}`,
