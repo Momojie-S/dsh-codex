@@ -959,6 +959,19 @@ function catalogMenuSummaryText(status, count) {
   return modelCount > 0 ? `共 ${modelCount} 个模型` : '模型目录为空'
 }
 
+const UNAVAILABLE_MODEL_SUFFIX = '（不可用）'
+const MODEL_UNAVAILABLE_ALERT_PREFIX = '当前模型不可用'
+
+function isSelectedModelUnavailable(catalogLoaded, models, modelId) {
+  if (catalogLoaded !== true || typeof modelId !== 'string' || modelId === '') return false
+  const list = Array.isArray(models) ? models : []
+  return !list.some((m) => m && m.id === modelId)
+}
+
+function unavailableModelAlertText(modelId) {
+  return `${MODEL_UNAVAILABLE_ALERT_PREFIX}：${modelId}。请刷新模型目录或选择其他模型。`
+}
+
 function normalizeLocalMarkdownPath(value) {
   let candidate = typeof value === 'string' ? value.trim() : ''
   if (candidate === '') return null
@@ -2845,6 +2858,8 @@ function CodexPage() {
   const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
   const [catalogStatus, setCatalogStatus] = useState({ phase: 'idle', message: '' })
   const catalogLoadEpochRef = useRef(0)
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
+  const catalogLoadedRef = useRef(false)
   const [sidebarPreferredWidth, setSidebarPreferredWidth] = useState(() => loadSidebarPreferredWidth(sidebarStorageObject()))
   const sidebarPreferredWidthRef = useRef(sidebarPreferredWidth)
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280))
@@ -3156,6 +3171,11 @@ function CodexPage() {
   useEffect(() => { modelsRef.current = models }, [models])
   useEffect(() => { sidebarPreferredWidthRef.current = sidebarPreferredWidth }, [sidebarPreferredWidth])
   useEffect(() => {
+    if (!isSelectedModelUnavailable(catalogLoaded, models, selectedModel)) {
+      setAlert((current) => current.startsWith(MODEL_UNAVAILABLE_ALERT_PREFIX) ? '' : current)
+    }
+  }, [catalogLoaded, models, selectedModel])
+  useEffect(() => {
     const measureLayout = () => {
       const root = rootRef.current
       const rect = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
@@ -3426,6 +3446,8 @@ function CodexPage() {
           }
         }
       }
+      catalogLoadedRef.current = true
+      setCatalogLoaded(true)
       setCatalogStatus({ phase: 'idle', message: '' })
     } else {
       setCatalogStatus({ phase: 'error', message: catalogErrorSummary(modelResult.reason) })
@@ -4176,6 +4198,10 @@ function CodexPage() {
       setAlert(statusRef.current && statusRef.current.url ? 'Codex 服务端尚未连接，无法发送。' : '未配置 Codex 服务地址（appServerUrl）。')
       return
     }
+    if (isSelectedModelUnavailable(catalogLoadedRef.current, modelsRef.current, selectedModelRef.current)) {
+      setAlert(unavailableModelAlertText(selectedModelRef.current))
+      return
+    }
     setBusy(true)
     setAlert('')
     forceScrollRef.current = true
@@ -4429,6 +4455,7 @@ function CodexPage() {
     selectedServiceTierRef.current = nextServiceTier
     setSelectedServiceTier(nextServiceTier)
     updateChatPrefs({ model: id, effort: nextEffort, serviceTier: nextServiceTier })
+    setAlert((current) => current.startsWith(MODEL_UNAVAILABLE_ALERT_PREFIX) ? '' : current)
   }
 
   const handleEffortChange = (id) => {
@@ -4780,15 +4807,27 @@ function CodexPage() {
   const currentModeOption = permissionOptions.find((o) => o.id === modeId) || permissionOptions[0] || null
 
   const modelOptions = useMemo(() => {
-    const list = Array.isArray(models) ? models.slice() : []
-    if (selectedModel && !list.some((m) => m && m.id === selectedModel)) list.unshift({ id: selectedModel, displayName: selectedModel })
-    return list.filter((m) => m && typeof m.id === 'string').map((m) => ({
-      id: m.id,
-      text: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
-      label: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
-      description: typeof m.description === 'string' ? m.description : null,
-    }))
-  }, [models, selectedModel])
+    const list = (Array.isArray(models) ? models : [])
+      .filter((m) => m && typeof m.id === 'string')
+      .map((m) => ({
+        id: m.id,
+        text: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
+        label: typeof m.displayName === 'string' && m.displayName !== '' ? m.displayName : m.id,
+        description: typeof m.description === 'string' ? m.description : null,
+      }))
+    if (selectedModel && !list.some((m) => m.id === selectedModel)) {
+      const unavailable = isSelectedModelUnavailable(catalogLoaded, models, selectedModel)
+      const label = unavailable ? `${selectedModel}${UNAVAILABLE_MODEL_SUFFIX}` : selectedModel
+      list.unshift({
+        id: selectedModel,
+        text: label,
+        label,
+        description: unavailable ? '当前模型不在模型目录中，请刷新模型目录或选择其他模型' : null,
+        disabled: unavailable,
+      })
+    }
+    return list
+  }, [models, selectedModel, catalogLoaded])
 
   const currentModel = useMemo(() => (Array.isArray(models) ? models.find((m) => m && m.id === selectedModel) : null), [models, selectedModel])
 
@@ -4853,10 +4892,12 @@ function CodexPage() {
     id: 'model-catalog-summary',
     text: catalogMenuSummaryText(catalogStatus, Array.isArray(models) ? models.length : 0),
   }]
+  const selectedModelUnavailable = isSelectedModelUnavailable(catalogLoaded, models, selectedModel)
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
   const threadModelLabel = (() => {
     const found = (Array.isArray(models) ? models : []).find((m) => m && m.id === displayModel)
-    return found && typeof found.displayName === 'string' && found.displayName !== '' ? found.displayName : displayModel
+    const label = found && typeof found.displayName === 'string' && found.displayName !== '' ? found.displayName : displayModel
+    return selectedModelUnavailable ? `${label}${UNAVAILABLE_MODEL_SUFFIX}` : label
   })()
 
   const copyResponseText = async (text, key) => {
