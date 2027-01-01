@@ -82,6 +82,16 @@ test('thinkingIndicatorText: maps waiting kinds and defaults to thinking', () =>
   assert.equal(api.thinkingIndicatorText(''), 'Codex 正在思考…')
   assert.equal(api.thinkingIndicatorText(null), 'Codex 正在思考…')
   assert.equal(api.thinkingIndicatorText('unknown'), 'Codex 正在思考…')
+  assert.equal(api.thinkingIndicatorText('', 'Model A · 推理强度：中'), 'Codex 正在思考… · Model A · 推理强度：中')
+  assert.equal(api.thinkingIndicatorText(null, '正在读取模型…'), 'Codex 正在思考… · 正在读取模型…')
+  assert.equal(api.thinkingIndicatorText('', '模型不可用'), 'Codex 正在思考… · 模型不可用')
+  assert.equal(api.thinkingIndicatorText('approval', 'Model A · 推理强度：中'), '等待你的审批')
+  assert.equal(api.thinkingIndicatorText('input', 'Model A'), '等待你的回答')
+  assert.equal(api.thinkingIndicatorText('request', '模型不可用'), '等待你处理请求')
+  assert.equal(api.thinkingIndicatorText('', '   '), 'Codex 正在思考…')
+  assert.equal(api.thinkingIndicatorText('', '无活动回合'), 'Codex 正在思考…')
+  assert.equal(api.thinkingIndicatorText('', '未连接'), 'Codex 正在思考…')
+  assert.equal(api.thinkingIndicatorText('', 42), 'Codex 正在思考…')
 })
 
 test('threadBusyState: truthy for submitting, tracked turn or an in-progress final turn', () => {
