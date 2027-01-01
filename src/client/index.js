@@ -70,6 +70,7 @@ const CSS = `
 .cdx-side.collapsed .cdx-side-head { padding:14px 0 8px; }
 .cdx-side.collapsed .cdx-brand-row { padding:0; justify-content:center; }
 .cdx-side.collapsed .cdx-brand,
+.cdx-side.collapsed .cdx-side-archived,
 .cdx-side.collapsed .cdx-side-refresh,
 .cdx-side.collapsed .cdx-side-head > :not(.cdx-brand-row),
 .cdx-side.collapsed .cdx-list,
@@ -118,6 +119,17 @@ const CSS = `
 @keyframes cdx-thread-spin { to { transform:rotate(360deg); } }
 .cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-side-archived[aria-pressed="true"] { color:var(--dsw-alias-state-business-primary,#4176e6); }
+.cdx-archived-view { display:flex; flex-direction:column; min-width:0; }
+.cdx-archived-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:6px 10px 4px; }
+.cdx-archived-heading { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-archived-count { flex:none; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-archived-row { display:flex; align-items:center; gap:8px; min-height:44px; min-width:0; padding:6px 4px 6px 10px; border-radius:12px; }
+.cdx-archived-row:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+.cdx-archived-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.cdx-archived-row-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; line-height:20px; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-archived-row-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-archived-restore.cdx-archived-restore { flex:none; height:30px; min-height:30px; padding:0 9px; font-size:12px; line-height:18px; border-radius:8px; }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
 .cdx-list-search-status { padding:6px 10px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-search-error { margin:4px 2px 8px; padding:8px 10px; border-radius:10px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12px; line-height:18px; overflow-wrap:anywhere; }
@@ -347,6 +359,9 @@ const CSS = `
   .cdx-thread-open { min-height:52px; padding:10px 4px 10px 12px; }
   .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; margin-right:6px; border-radius:10px; }
   .cdx-thread-title { font-size:14px; line-height:21px; }
+  .cdx-archived-row { min-height:52px; padding:6px 4px 6px 12px; }
+  .cdx-archived-row-title { font-size:14px; line-height:21px; }
+  .cdx-archived-restore.cdx-archived-restore { height:34px; min-height:34px; padding:0 10px; font-size:13px; }
   .cdx-load-more.cdx-load-more { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-side-foot { padding:10px 14px 12px; }
   .cdx-header { padding:8px 10px 0; }
@@ -3029,6 +3044,17 @@ function CodexPage() {
   const seenThreadCursorsRef = useRef(new Set())
   const removedThreadIdsRef = useRef(new Set())
   const localThreadSummariesRef = useRef(new Map())
+  const [archivedView, setArchivedView] = useState(false)
+  const [archivedThreads, setArchivedThreads] = useState([])
+  const [archivedLoading, setArchivedLoading] = useState(false)
+  const [archivedError, setArchivedError] = useState('')
+  const [archivedBusyId, setArchivedBusyId] = useState('')
+  const [archivedNextCursor, setArchivedNextCursor] = useState(null)
+  const [archivedLoadingMore, setArchivedLoadingMore] = useState(false)
+  const [archivedLoadMoreError, setArchivedLoadMoreError] = useState('')
+  const archivedEpochRef = useRef(0)
+  const archivedNextCursorRef = useRef(null)
+  const archivedSeenCursorsRef = useRef(new Set())
   const [pinnedIds, setPinnedIds] = useState(() => loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
   const [hiddenToolActivityIds, setHiddenToolActivityIds] = useState(() => loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
   const [models, setModels] = useState([])
@@ -3834,6 +3860,78 @@ function CodexPage() {
     }
   }, [threadsLoadingMore])
 
+  const loadArchivedThreads = useCallback(async () => {
+    const epoch = ++archivedEpochRef.current
+    archivedNextCursorRef.current = null
+    archivedSeenCursorsRef.current = new Set()
+    setArchivedNextCursor(null)
+    setArchivedLoadingMore(false)
+    setArchivedLoadMoreError('')
+    setArchivedLoading(true)
+    setArchivedError('')
+    try {
+      const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true })
+      if (epoch !== archivedEpochRef.current) return
+      const byId = new Map()
+      for (const raw of Array.isArray(result && result.data) ? result.data : []) {
+        const summary = threadSummary(raw)
+        if (!summary.id || byId.has(summary.id)) continue
+        byId.set(summary.id, summary)
+      }
+      setArchivedThreads([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      const next = result && typeof result.nextCursor === 'string' && result.nextCursor !== '' ? result.nextCursor : null
+      archivedNextCursorRef.current = next
+      setArchivedNextCursor(next)
+    } catch (error) {
+      if (epoch !== archivedEpochRef.current) return
+      setArchivedError(`加载已归档对话失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      if (epoch === archivedEpochRef.current) setArchivedLoading(false)
+    }
+  }, [])
+
+  const loadMoreArchivedThreads = useCallback(async () => {
+    const cursor = archivedNextCursorRef.current
+    if (!cursor || archivedLoadingMore) return
+    const epoch = archivedEpochRef.current
+    setArchivedLoadingMore(true)
+    setArchivedLoadMoreError('')
+    try {
+      const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true, cursor })
+      if (epoch !== archivedEpochRef.current) return
+      const data = Array.isArray(result && result.data) ? result.data : []
+      setArchivedThreads((prev) => {
+        const byId = new Map(prev.map((thread) => [thread.id, thread]))
+        for (const raw of data) {
+          const summary = threadSummary(raw)
+          if (!summary.id || byId.has(summary.id)) continue
+          byId.set(summary.id, summary)
+        }
+        return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      })
+      const seen = archivedSeenCursorsRef.current
+      seen.add(cursor)
+      const candidate = result && typeof result.nextCursor === 'string' && result.nextCursor !== '' ? result.nextCursor : null
+      const next = candidate && candidate !== cursor && !seen.has(candidate) ? candidate : null
+      archivedNextCursorRef.current = next
+      setArchivedNextCursor(next)
+    } catch (error) {
+      if (epoch !== archivedEpochRef.current) return
+      setArchivedLoadMoreError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (epoch === archivedEpochRef.current) setArchivedLoadingMore(false)
+    }
+  }, [archivedLoadingMore])
+
+  const toggleArchivedView = () => {
+    if (archivedView) {
+      setArchivedView(false)
+      return
+    }
+    setArchivedView(true)
+    void loadArchivedThreads()
+  }
+
   const refreshThreadSummary = useCallback(async (id) => {
     if (!id) return
     const epoch = threadListEpochRef.current
@@ -4127,6 +4225,14 @@ function CodexPage() {
         setActiveThread((prev) => (prev && prev.id === id ? { ...prev, status: type } : prev))
         return
       }
+      case 'thread/unarchived': {
+        const id = params.threadId
+        if (typeof id === 'string' && id !== '') {
+          removedThreadIdsRef.current.delete(id)
+          setArchivedThreads((prev) => prev.filter((t) => t.id !== id))
+        }
+        return
+      }
       case 'thread/archived':
       case 'thread/deleted': {
         const id = params.threadId
@@ -4385,6 +4491,7 @@ function CodexPage() {
   const startNew = () => {
     selectedIdRef.current = null
     setSelectedId(null)
+    setArchivedView(false)
     setSearchJump(null)
     setActiveThread(null)
     setLoadingThread(false)
@@ -4417,6 +4524,7 @@ function CodexPage() {
 
   const openThread = async (id, jumpQuery = '') => {
     if (!id || busy) return
+    setArchivedView(false)
     const queryForJump = typeof jumpQuery === 'string' ? jumpQuery.trim() : ''
     if (queryForJump !== '') {
       searchJumpSeqRef.current += 1
@@ -4966,6 +5074,22 @@ function CodexPage() {
     }
   }
 
+  const unarchiveThread = async (id) => {
+    if (!id || archivedBusyId) return
+    setArchivedBusyId(id)
+    setArchivedError('')
+    try {
+      await rpc('thread/unarchive', { threadId: id })
+      setArchivedThreads((prev) => prev.filter((thread) => thread.id !== id))
+      void loadArchivedThreads()
+      void loadThreads()
+    } catch (error) {
+      setArchivedError(`取消归档失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setArchivedBusyId('')
+    }
+  }
+
   const deleteThread = async () => {
     const id = selectedIdRef.current
     if (!id || threadActionBusy) return
@@ -5497,12 +5621,25 @@ function CodexPage() {
         h('div', { className: 'cdx-brand-row' },
           h('span', { className: 'cdx-brand' }, h(CodexMark, { size: 18 }), 'Codex'),
           h('div', { className: 'cdx-side-head-actions' },
-            h(P.Tooltip, { key: 'refresh', label: '刷新会话列表', side: 'bottom', portal: true },
+            h(P.Tooltip, { key: 'archived', label: archivedView ? '返回对话列表' : '查看已归档对话', side: 'bottom', portal: true },
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-icon-btn cdx-side-archived',
+                'aria-label': archivedView ? '返回对话列表' : '查看已归档对话',
+                'aria-pressed': archivedView ? 'true' : 'false',
+                icon: h(P.IconArchiveOutlineRegular, { size: 16 }),
+                onClick: toggleArchivedView,
+              })),
+            h(P.Tooltip, { key: 'refresh', label: archivedView ? '刷新已归档对话' : '刷新会话列表', side: 'bottom', portal: true },
               h(P.Button, {
                 variant: 'ghost', size: 'sm', className: 'cdx-icon-btn cdx-side-refresh',
-                'aria-label': '刷新会话列表',
+                'aria-label': archivedView ? '刷新已归档对话' : '刷新会话列表',
                 icon: h(P.IconRefreshOutlineRegular, { size: 16 }),
-                onClick: () => { void loadThreads(); void loadModels(); void refreshStatus() },
+                onClick: () => {
+                  if (archivedView) void loadArchivedThreads()
+                  else void loadThreads()
+                  void loadModels()
+                  void refreshStatus()
+                },
               })),
             !mobileLayout ? h(P.Tooltip, {
               key: 'collapse',
@@ -5522,7 +5659,7 @@ function CodexPage() {
           icon: h(P.IconPlusOutlineRegular, { size: 16 }),
           onClick: startNew,
         }, '新对话'),
-        h('div', { className: 'cdx-search-row' },
+        !archivedView ? h('div', { className: 'cdx-search-row' },
           h(P.Input, {
             className: 'cdx-search',
             ref: searchInputRef,
@@ -5538,8 +5675,8 @@ function CodexPage() {
             title: '清空搜索',
             icon: h(P.IconCloseOutlineRegular, { size: 14 }),
             onClick: clearSearch,
-          }) : null),
-        searchQuery !== '' ? h('div', { className: 'cdx-search-options' },
+          }) : null) : null,
+        !archivedView && searchQuery !== '' ? h('div', { className: 'cdx-search-options' },
           h('span', { className: 'cdx-search-options-label' }, '排序'),
           h(MenuPicker, {
             value: searchSort,
@@ -5550,7 +5687,7 @@ function CodexPage() {
             display: searchSortLabel(searchSort),
             triggerClassName: 'cdx-search-sort-trigger',
           })) : null,
-        searchQuery !== '' ? h('div', { className: 'cdx-search-date-box' },
+        !archivedView && searchQuery !== '' ? h('div', { className: 'cdx-search-date-box' },
           h('div', { className: 'cdx-search-dates' },
             h('label', { className: 'cdx-search-date' },
               h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '从'),
@@ -5589,7 +5726,7 @@ function CodexPage() {
           searchDatesInvalid ? h('div', { id: 'cdx-search-date-error', className: 'cdx-search-date-error', role: 'alert' }, '起始日期不能晚于结束日期。') : null) : null,
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
-        pending.length > 0 ? h('button', {
+        !archivedView && pending.length > 0 ? h('button', {
           type: 'button', className: 'cdx-pending-hint',
           onClick: () => {
             if (pane === 'list') forceScrollRef.current = true
@@ -5597,12 +5734,37 @@ function CodexPage() {
           },
         }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pending.length}`) : null),
       h('div', { className: 'cdx-list' },
-        listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
-        !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
-        !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
-        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible && searchEmptyText !== '' ? h('div', { className: 'cdx-list-empty' }, searchEmptyText) : null,
-        !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
-        groups.map((group) => h('div', { key: group.label },
+        archivedView ? h('div', { className: 'cdx-archived-view' },
+          h('div', { className: 'cdx-archived-head' },
+            h('span', { className: 'cdx-archived-heading' }, '已归档对话'),
+            archivedThreads.length > 0 ? h('span', { className: 'cdx-archived-count' }, `已加载 ${archivedThreads.length} 个`) : null),
+          archivedError !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, archivedError) : null,
+          archivedLoading ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在加载已归档对话…') : null,
+          !archivedLoading && archivedThreads.length === 0 && archivedError === '' ? h('div', { className: 'cdx-list-empty' }, '还没有已归档的对话。') : null,
+          archivedThreads.map((thread) => h('div', { key: thread.id, className: 'cdx-archived-row', title: threadTitle(thread) },
+            h('div', { className: 'cdx-archived-main' },
+              h('span', { className: 'cdx-archived-row-title' }, threadTitle(thread)),
+              h('span', { className: 'cdx-archived-row-meta' }, [thread.model ? `${thread.model} · ` : '', formatRelative(thread.updatedAt)].join(''))),
+            h(P.Button, {
+              variant: 'outline', size: 'sm', className: 'cdx-archived-restore',
+              'aria-label': archivedBusyId === thread.id ? `正在取消归档：${threadTitle(thread)}` : `取消归档：${threadTitle(thread)}`,
+              disabled: archivedBusyId !== '',
+              onClick: () => { void unarchiveThread(thread.id) },
+            }, archivedBusyId === thread.id ? '取消归档中…' : '取消归档'))),
+          archivedNextCursor || archivedLoadingMore || archivedLoadMoreError ? h('div', { className: 'cdx-list-more' },
+            archivedLoadMoreError ? h('div', { className: 'cdx-list-more-error', role: 'alert' }, `加载更多已归档对话失败：${archivedLoadMoreError}`) : null,
+            archivedNextCursor ? h(P.Button, {
+              variant: 'outline', size: 'sm', className: 'cdx-load-more',
+              'aria-label': archivedLoadingMore ? '正在加载更多已归档对话' : (archivedLoadMoreError ? '重试加载更多已归档对话' : '加载更多已归档对话'),
+              disabled: archivedLoadingMore,
+              onClick: () => { void loadMoreArchivedThreads() },
+            }, archivedLoadingMore ? '加载中…' : (archivedLoadMoreError ? '重试加载更多' : '加载更多已归档对话')) : null) : null) : null,
+        !archivedView && listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
+        !archivedView && !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
+        !archivedView && !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
+        !archivedView && !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible && searchEmptyText !== '' ? h('div', { className: 'cdx-list-empty' }, searchEmptyText) : null,
+        !archivedView && !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
+        !archivedView ? groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),
           group.items.map((thread) => {
             const pendingCount = pendingThreadCounts.get(thread.id) || 0
@@ -5647,8 +5809,8 @@ function CodexPage() {
                   togglePinned(thread.id)
                 },
               }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 15 })))
-          }))),
-        !listError && searchQuery === '' && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
+          }))) : null,
+        !archivedView && !listError && searchQuery === '' && (threadNextCursor || threadsLoadingMore || loadMoreError) ? h('div', { className: 'cdx-list-more' },
           loadMoreError ? h('div', { className: 'cdx-list-more-error', role: 'alert' }, `加载更多失败：${loadMoreError}`) : null,
           threadNextCursor ? h(P.Button, {
             variant: 'outline', size: 'sm', className: 'cdx-load-more',
