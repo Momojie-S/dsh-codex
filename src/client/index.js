@@ -579,20 +579,57 @@ function saveStoredIdList(key, ids) {
   } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
 }
 
+function validServiceTier(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function serviceTierChoices(model) {
+  const out = [{ id: 'default', name: '标准', description: '标准速度与用量。' }]
+  const seen = new Set(['default'])
+  const tiers = model && typeof model === 'object' && Array.isArray(model.serviceTiers) ? model.serviceTiers : []
+  for (const raw of tiers) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const id = validServiceTier(raw.id)
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    out.push({
+      id,
+      name: validServiceTier(raw.name) || id,
+      description: validServiceTier(raw.description),
+    })
+  }
+  return out
+}
+
+function effectiveServiceTier(selected, model) {
+  const value = validServiceTier(selected)
+  if (value === '') return ''
+  if (!model || typeof model !== 'object') return value
+  return serviceTierChoices(model).some((tier) => tier.id === value) ? value : 'default'
+}
+
+function serviceTierFromThreadResult(result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  if (!Object.prototype.hasOwnProperty.call(result, 'serviceTier')) return null
+  return validServiceTier(result.serviceTier)
+}
+
 function loadChatPrefs() {
+  const empty = { model: '', effort: '', serviceTier: '', mode: '' }
   try {
-    if (typeof localStorage === 'undefined') return { model: '', effort: '', mode: '' }
+    if (typeof localStorage === 'undefined') return empty
     const raw = localStorage.getItem(CHAT_PREFS_STORAGE_KEY)
-    if (!raw) return { model: '', effort: '', mode: '' }
+    if (!raw) return empty
     const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { model: '', effort: '', mode: '' }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty
     return {
       model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
       effort: typeof parsed.effort === 'string' ? parsed.effort.trim() : '',
+      serviceTier: validServiceTier(parsed.serviceTier),
       mode: typeof parsed.mode === 'string' ? parsed.mode.trim() : '',
     }
   } catch {
-    return { model: '', effort: '', mode: '' }
+    return empty
   }
 }
 
@@ -602,6 +639,7 @@ function saveChatPrefs(prefs) {
     localStorage.setItem(CHAT_PREFS_STORAGE_KEY, JSON.stringify({
       model: typeof prefs.model === 'string' ? prefs.model.trim() : '',
       effort: typeof prefs.effort === 'string' ? prefs.effort.trim() : '',
+      serviceTier: validServiceTier(prefs.serviceTier),
       mode: typeof prefs.mode === 'string' ? prefs.mode.trim() : '',
     }))
   } catch { /* 浏览器禁用存储时只保留当前页面状态 */ }
@@ -2581,6 +2619,8 @@ function CodexPage() {
   const selectedModelRef = useRef(initialChatPrefs.model)
   const [selectedEffort, setSelectedEffort] = useState(initialChatPrefs.effort)
   const selectedEffortRef = useRef(initialChatPrefs.effort)
+  const [selectedServiceTier, setSelectedServiceTier] = useState(initialChatPrefs.serviceTier)
+  const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
   const [modeId, setModeId] = useState(initialModeId)
   const modeIdRef = useRef(initialModeId)
   const [approvalPolicy, setApprovalPolicy] = useState(initialApprovalPolicy)
@@ -2794,6 +2834,7 @@ function CodexPage() {
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
   useEffect(() => { selectedModelRef.current = selectedModel }, [selectedModel])
   useEffect(() => { selectedEffortRef.current = selectedEffort }, [selectedEffort])
+  useEffect(() => { selectedServiceTierRef.current = selectedServiceTier }, [selectedServiceTier])
   useEffect(() => { modeIdRef.current = modeId }, [modeId])
   useEffect(() => { approvalPolicyRef.current = approvalPolicy }, [approvalPolicy])
   useEffect(() => { collabModeRef.current = collabMode }, [collabMode])
@@ -2912,6 +2953,11 @@ function CodexPage() {
         setSelectedEffort(fallback)
       }
     }
+    const threadServiceTier = serviceTierFromThreadResult(rec)
+    if (threadServiceTier !== null) {
+      selectedServiceTierRef.current = threadServiceTier
+      setSelectedServiceTier(threadServiceTier)
+    }
     const profileId = permissionIdFromThreadResult(rec)
     if (profileId !== '') {
       modeIdRef.current = profileId
@@ -2934,6 +2980,7 @@ function CodexPage() {
     if (prefs.model !== '') {
       const found = list.find((m) => m && m.id === prefs.model)
       let effort = prefs.effort
+      let serviceTier = prefs.serviceTier
       if (found) {
         const supported = Array.isArray(found.supportedReasoningEfforts) ? found.supportedReasoningEfforts : []
         const ids = supported.map((e) => asRecord(e) && e.reasoningEffort).filter((v) => typeof v === 'string' && v !== '')
@@ -2942,15 +2989,23 @@ function CodexPage() {
             ? found.defaultReasoningEffort
             : (ids[0] || '')
         }
+        serviceTier = effectiveServiceTier(serviceTier, found)
       }
       if (effort !== prefs.effort) updateChatPrefs({ effort })
-      return { model: prefs.model, effort }
+      if (serviceTier !== prefs.serviceTier) updateChatPrefs({ serviceTier })
+      return { model: prefs.model, effort, serviceTier }
     }
     const preferred = list.find((m) => m && m.isDefault) || list[0] || null
     if (preferred && typeof preferred.id === 'string') {
-      return { model: preferred.id, effort: typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : '' }
+      const serviceTier = effectiveServiceTier(prefs.serviceTier, preferred)
+      if (serviceTier !== prefs.serviceTier) updateChatPrefs({ serviceTier })
+      return {
+        model: preferred.id,
+        effort: typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : '',
+        serviceTier,
+      }
     }
-    return { model: '', effort: '' }
+    return { model: '', effort: '', serviceTier: validServiceTier(prefs.serviceTier) }
   }, [])
 
   const defaultModeChoice = useCallback(() => {
@@ -3011,6 +3066,17 @@ function CodexPage() {
               setSelectedEffort(nextEffort)
               if (chatPrefsRef.current.model === selected && chatPrefsRef.current.effort === previousEffort) updateChatPrefs({ effort: nextEffort })
             }
+          }
+        }
+        const activeModelId = selectedModelRef.current
+        const activeModel = activeModelId !== '' ? data.find((m) => m && m.id === activeModelId) : null
+        if (activeModel) {
+          const previousTier = selectedServiceTierRef.current
+          const nextTier = effectiveServiceTier(previousTier, activeModel)
+          if (nextTier !== previousTier) {
+            selectedServiceTierRef.current = nextTier
+            setSelectedServiceTier(nextTier)
+            if ((chatPrefsRef.current.model === activeModelId || chatPrefsRef.current.model === '') && chatPrefsRef.current.serviceTier === previousTier) updateChatPrefs({ serviceTier: nextTier })
           }
         }
       }
@@ -3617,6 +3683,8 @@ function CodexPage() {
     setSelectedModel(modelChoice.model)
     selectedEffortRef.current = modelChoice.effort
     setSelectedEffort(modelChoice.effort)
+    selectedServiceTierRef.current = modelChoice.serviceTier
+    setSelectedServiceTier(modelChoice.serviceTier)
     const modeChoice = defaultModeChoice()
     modeIdRef.current = modeChoice.mode
     setModeId(modeChoice.mode)
@@ -3734,6 +3802,7 @@ function CodexPage() {
       }
       let model = selectedModelRef.current
       let effort = selectedEffortRef.current
+      let serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
       const mode = modeIdRef.current
       const approval = approvalPolicyRef.current
       let effectiveMode = mode
@@ -3745,6 +3814,7 @@ function CodexPage() {
         const started = await rpc('thread/start', {
           ...(cwd ? { cwd } : {}),
           ...(model ? { model } : {}),
+          ...(serviceTier ? { serviceTier } : {}),
           ...(mode ? { permissions: mode } : {}),
           ...(approval ? { approvalPolicy: approval } : {}),
         })
@@ -3792,11 +3862,13 @@ function CodexPage() {
           forceScrollRef.current = true
         }
       }
+      serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
       const turnParams = {
         threadId,
         input: [{ type: 'text', text }],
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
+        ...(serviceTier ? { serviceTier } : {}),
         ...(effectiveMode ? { permissions: effectiveMode } : {}),
         ...(effectiveApproval ? { approvalPolicy: effectiveApproval } : {}),
       }
@@ -3915,13 +3987,23 @@ function CodexPage() {
     }
     selectedEffortRef.current = nextEffort
     setSelectedEffort(nextEffort)
-    updateChatPrefs({ model: id, effort: nextEffort })
+    const nextServiceTier = effectiveServiceTier(selectedServiceTierRef.current, found)
+    selectedServiceTierRef.current = nextServiceTier
+    setSelectedServiceTier(nextServiceTier)
+    updateChatPrefs({ model: id, effort: nextEffort, serviceTier: nextServiceTier })
   }
 
   const handleEffortChange = (id) => {
     selectedEffortRef.current = id
     setSelectedEffort(id)
     updateChatPrefs({ effort: id })
+  }
+
+  const handleServiceTierChange = (id) => {
+    const next = validServiceTier(id)
+    selectedServiceTierRef.current = next
+    setSelectedServiceTier(next)
+    updateChatPrefs({ serviceTier: next })
   }
 
   const togglePlanMode = () => {
@@ -4285,6 +4367,19 @@ function CodexPage() {
     }
     return out
   }, [currentModel, selectedEffort])
+
+  const serviceTierOptions = useMemo(() => {
+    const out = [{ id: '', text: '默认', label: '默认', description: '沿用服务端默认速度' }]
+    for (const tier of serviceTierChoices(currentModel)) {
+      out.push({ id: tier.id, text: tier.name, label: tier.name, description: tier.description || null })
+    }
+    if (selectedServiceTier && !out.some((o) => o.id === selectedServiceTier)) {
+      out.push({ id: selectedServiceTier, text: selectedServiceTier, label: selectedServiceTier, description: null })
+    }
+    return out
+  }, [currentModel, selectedServiceTier])
+  const currentServiceTierOption = serviceTierOptions.find((o) => o.id === selectedServiceTier) || null
+  const serviceTierLabel = currentServiceTierOption ? currentServiceTierOption.text : (selectedServiceTier || '默认')
 
   const filteredThreads = useMemo(() => {
     const query = searchQuery
@@ -4671,6 +4766,15 @@ function CodexPage() {
                   ariaLabel: `推理强度，当前：${effortLabel(selectedEffort)}`,
                   display: effortLabel(selectedEffort),
                   triggerClassName: 'cdx-effort-trigger',
+                }) : null,
+                modelOptions.length > 0 || selectedModel ? h(MenuPicker, {
+                  value: selectedServiceTier,
+                  options: serviceTierOptions,
+                  onChange: handleServiceTierChange,
+                  icon: h(P.IconGaugeOutlineRegular, { size: 14 }),
+                  ariaLabel: `服务档位，当前：${serviceTierLabel}`,
+                  display: serviceTierLabel,
+                  triggerClassName: 'cdx-service-tier-trigger',
                 }) : null,
                 activeThread
                   ? (cwdDisplay ? h('button', {
