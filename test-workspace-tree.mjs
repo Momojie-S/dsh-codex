@@ -90,6 +90,55 @@ test('workspaceTreeItems: skips missing ancestors, stays case-sensitive and trea
   assert.equal(api.workspaceParentKey('C:work/app'), 'C:work')
 })
 
+test('workspaceTreeItems: collapses descendants and reports hasChildren/expanded flags', () => {
+  const options = [
+    { id: 'D:/root/a', label: 'a' },
+    { id: 'D:/root/b', label: 'b' },
+    { id: 'D:/root', label: 'root' },
+    { id: 'D:/root/a/deep', label: 'deep' },
+    { id: 'D:/other', label: 'other' },
+  ]
+  const all = plain(api.workspaceTreeItems(options, []))
+  assert.deepEqual(all.map((item) => [item.id, item.depth, item.hasChildren, item.expanded]), [
+    ['D:/root', 0, true, true],
+    ['D:/root/a', 1, true, true],
+    ['D:/root/a/deep', 2, false, true],
+    ['D:/root/b', 1, false, true],
+    ['D:/other', 0, false, true],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems(options, ['D:/root'])).map((item) => [item.id, item.depth, item.hasChildren, item.expanded]), [
+    ['D:/root', 0, true, false],
+    ['D:/other', 0, false, true],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems(options, ['D:/root/a'])).map((item) => [item.id, item.depth, item.hasChildren, item.expanded]), [
+    ['D:/root', 0, true, true],
+    ['D:/root/a', 1, true, false],
+    ['D:/root/b', 1, false, true],
+    ['D:/other', 0, false, true],
+  ])
+  const leafIgnored = plain(api.workspaceTreeItems(options, ['D:/root/a/deep', 'D:/root/b', '', null]))
+  assert.deepEqual(leafIgnored.map((item) => item.id), [
+    'D:/root', 'D:/root/a', 'D:/root/a/deep', 'D:/root/b', 'D:/other',
+  ])
+  assert.deepEqual(leafIgnored.map((item) => [item.id, item.expanded]), [
+    ['D:/root', true],
+    ['D:/root/a', true],
+    ['D:/root/a/deep', true],
+    ['D:/root/b', true],
+    ['D:/other', true],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems(options, null)).map((item) => item.id), [
+    'D:/root', 'D:/root/a', 'D:/root/a/deep', 'D:/root/b', 'D:/other',
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems(options, ['D:/root', 'D:/root/a'])).map((item) => [item.id, item.depth, item.expanded]), [
+    ['D:/root', 0, false],
+    ['D:/other', 0, true],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems(options, ['D:/root/a'])).map((item) => item.id), [
+    'D:/root', 'D:/root/a', 'D:/root/b', 'D:/other',
+  ])
+})
+
 test('workspaceTreeItems: keeps unrelated prefixes flat, supports roots and ignores invalid or duplicate entries', () => {
   const flat = [
     { id: 'D:/workspace/app', label: 'app' },
@@ -125,7 +174,7 @@ test('workspaceTreeItems: keeps unrelated prefixes flat, supports roots and igno
     { id: 'C:/work', label: 'first' },
     { id: 'C:/work', label: 'duplicate' },
     { id: 42, label: 'number' },
-  ])), [{ id: 'C:/work', label: 'first', depth: 0, parentId: '' }])
+  ])), [{ id: 'C:/work', label: 'first', depth: 0, parentId: '', hasChildren: false, expanded: true }])
   assert.deepEqual(plain(api.workspaceTreeItems(null)), [])
   assert.deepEqual(plain(api.workspaceTreeItems(undefined)), [])
 })
