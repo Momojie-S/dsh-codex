@@ -388,9 +388,10 @@ const CSS = `
 .cdx-workspace-manager-content.cdx-workspace-manager-content > :last-child { flex:1 1 auto; min-height:0; overflow-y:auto; }
 .cdx-workspace-manager { display:flex; flex-direction:column; gap:8px; min-width:0; }
 .cdx-wm-add { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
-.cdx-wm-add-input { flex:1 1 200px; min-width:0; height:36px; }
+.cdx-wm-add-input { flex:1 1 140px; min-width:0; height:36px; }
 .cdx-wm-add-input input { font-size:13px; }
 .cdx-wm-add-btn.cdx-wm-add-btn { flex:none; height:36px; min-height:36px; padding:0 12px; font-size:13px; border-radius:10px; gap:4px; }
+.cdx-wm-browse-btn.cdx-wm-browse-btn { flex:none; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; border-radius:10px; }
 .cdx-wm-filter-row { display:flex; align-items:center; gap:6px; min-width:0; }
 .cdx-wm-filter-input { flex:1 1 auto; min-width:0; height:36px; }
 .cdx-wm-filter-input input { font-size:13px; }
@@ -478,12 +479,13 @@ const CSS = `
   .cdx-workspace-row { margin-top:10px; }
   .cdx-workspace-caption { font-size:12.5px; line-height:18px; }
   .cdx-workspace-picker.cdx-workspace-picker { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
-  .cdx-wm-add-input { height:40px; }
+  .cdx-wm-add-input { flex:1 1 100%; height:40px; }
   .cdx-wm-rename-input { height:40px; }
   .cdx-wm-filter-input { height:40px; }
   .cdx-wm-add-input input, .cdx-wm-rename-input input, .cdx-wm-filter-input input { font-size:16px; }
   .cdx-wm-filter-clear.cdx-wm-filter-clear { width:40px; min-width:40px; height:40px; min-height:40px; }
-  .cdx-wm-add-btn.cdx-wm-add-btn { height:40px; min-height:40px; font-size:14px; }
+  .cdx-wm-browse-btn.cdx-wm-browse-btn { width:40px; min-width:40px; height:40px; min-height:40px; }
+  .cdx-wm-add-btn.cdx-wm-add-btn { flex:1 1 auto; height:40px; min-height:40px; font-size:14px; }
   .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-wm-order.cdx-wm-order { width:40px; min-width:40px; padding:0; }
   .cdx-wm-restore.cdx-wm-restore { height:40px; min-height:40px; padding:0 12px; font-size:13px; }
@@ -2238,6 +2240,14 @@ function workspaceMatchesFilter(option, query) {
 function filterWorkspaceOptions(options, query) {
   const list = Array.isArray(options) ? options : []
   return list.filter((option) => workspaceMatchesFilter(option, query))
+}
+
+function directoryPickerErrorMessage(reason) {
+  const raw = typeof reason === 'string'
+    ? reason
+    : (reason && typeof reason.message === 'string' ? reason.message : '')
+  const message = raw.trim()
+  return `选择目录失败：${message || '未知错误'}`
 }
 
 function workspaceMatchesThread(thread, workspaceKey) {
@@ -4296,7 +4306,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentWorkspaceId = '', canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onRestoreAll, onResetOrder, onClose }) {
+function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentWorkspaceId = '', canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onRestoreAll, onResetOrder, onClose, renderFactorySlot }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
@@ -4304,10 +4314,15 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
   const [renameDraft, setRenameDraft] = useState('')
   const [dragKey, setDragKey] = useState('')
   const [dropTarget, setDropTarget] = useState(null)
+  const [directoryOpen, setDirectoryOpen] = useState(false)
+  const [directoryError, setDirectoryError] = useState('')
   const renameInputRef = useRef(null)
   const filterInputRef = useRef(null)
+  const addInputRef = useRef(null)
+  const browseButtonRef = useRef(null)
   const pendingFocusRef = useRef(null)
   const dragKeyRef = useRef('')
+  const directoryFocusRef = useRef('')
   const showFilter = options.length >= 2
   const activeFilter = showFilter ? filterQuery : ''
   const filterActive = activeFilter.trim() !== ''
@@ -4329,6 +4344,9 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
   }, [options, filterQuery, renameKey])
   useEffect(() => {
     if (addError !== '') setAddError('')
+  }, [optionSignature])
+  useEffect(() => {
+    if (directoryError !== '') setDirectoryError('')
   }, [optionSignature])
   useEffect(() => {
     if (dragKey === '') return
@@ -4366,24 +4384,63 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
       try { target.focus({ preventScroll: true }) } catch { target.focus() }
     }
   }, [options, renameKey, filterQuery])
-  const submitAdd = () => {
-    const error = onAdd(addDraft)
+  useEffect(() => {
+    if (directoryOpen) return
+    const target = directoryFocusRef.current
+    if (target === '') return
+    directoryFocusRef.current = ''
+    const element = target === 'add' ? addInputRef.current : browseButtonRef.current
+    if (element && typeof element.focus === 'function') {
+      try { element.focus({ preventScroll: true }) } catch { element.focus() }
+    }
+  }, [directoryOpen])
+  const attemptAdd = (draft) => {
+    const raw = typeof draft === 'string' ? draft : ''
+    const error = onAdd(raw)
     if (error) {
       setAddError(error)
       if (filterActive) {
-        const raw = addDraft.trim()
-        const id = isUsableWorkspaceCwd(raw) ? workspacePathKey(raw) : ''
+        const trimmed = raw.trim()
+        const id = isUsableWorkspaceCwd(trimmed) ? workspacePathKey(trimmed) : ''
         if (id !== ''
           && options.some((option) => option.id === id)
           && !visibleOptions.some((option) => option.id === id)) {
           setFilterQuery('')
         }
       }
-      return
+      return error
     }
     setAddDraft('')
     setAddError('')
     if (filterActive) setFilterQuery('')
+    return ''
+  }
+  const submitAdd = () => {
+    setDirectoryError('')
+    attemptAdd(addDraft)
+  }
+  const openDirectoryPicker = () => {
+    setDirectoryError('')
+    directoryFocusRef.current = ''
+    setDirectoryOpen(true)
+  }
+  const closeDirectoryPicker = (focusTarget) => {
+    directoryFocusRef.current = focusTarget
+    setDirectoryOpen(false)
+  }
+  const handleDirectoryPicked = (path) => {
+    const value = typeof path === 'string' ? path : ''
+    closeDirectoryPicker('add')
+    setAddDraft(value)
+    setDirectoryError('')
+    attemptAdd(value)
+  }
+  const handleDirectoryError = (reason) => {
+    setDirectoryError(directoryPickerErrorMessage(reason))
+    closeDirectoryPicker('browse')
+  }
+  const handleDirectoryCancel = () => {
+    closeDirectoryPicker('browse')
   }
   const startRename = (option) => {
     pendingFocusRef.current = null
@@ -4492,6 +4549,25 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
     if (nextIds.join('\u0001') === ids.join('\u0001')) return
     onReorder(nextIds)
   }
+  const directoryOwner = {
+    open: directoryOpen,
+    busy: false,
+    onPicked: handleDirectoryPicked,
+    onCancel: handleDirectoryCancel,
+    onError: handleDirectoryError,
+  }
+  const directoryFallback = h(P.Modal, {
+    open: true,
+    onClose: handleDirectoryCancel,
+    title: '选择工作区目录',
+    closeLabel: '关闭',
+    className: 'cdx-workspace-dir-fallback',
+  }, h('p', { className: 'cdx-dialog-hint', role: 'status' }, '当前页面未提供目录选择器，请手动输入目录路径。'))
+  const directoryFlow = directoryOpen
+    ? (typeof renderFactorySlot === 'function'
+      ? renderFactorySlot('directory.browser', directoryOwner, { fallback: directoryFallback })
+      : directoryFallback)
+    : null
   const footer = []
   if (canResetOrder === true) {
     footer.push(h(P.Button, {
@@ -4518,6 +4594,7 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
     h('div', { className: 'cdx-wm-add' },
       h(P.Input, {
         className: 'cdx-wm-add-input',
+        ref: addInputRef,
         icon: h(P.IconFolderOpenRegular, { size: 16 }),
         value: addDraft,
         placeholder: '工作区目录的绝对路径',
@@ -4528,6 +4605,7 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
         onChange: (event) => {
           setAddDraft(event.target.value)
           if (addError !== '') setAddError('')
+          if (directoryError !== '') setDirectoryError('')
         },
         onKeyDown: (event) => {
           if (event.key !== 'Enter') return
@@ -4536,12 +4614,22 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
           submitAdd()
         },
       }),
+      typeof renderFactorySlot === 'function' ? h(P.Button, {
+        variant: 'outline', size: 'md', className: 'cdx-wm-browse-btn',
+        ref: browseButtonRef,
+        'data-workspace-action': 'browse',
+        'aria-label': '从目录选择并添加工作区', title: '从目录选择并添加工作区',
+        'aria-haspopup': 'dialog', 'aria-expanded': directoryOpen,
+        icon: h(P.IconFolderOpenRegular, { size: 16 }),
+        onClick: openDirectoryPicker,
+      }) : null,
       h(P.Button, {
         variant: 'primary', size: 'md', className: 'cdx-wm-add-btn',
         icon: h(P.IconPlusOutlineRegular, { size: 15 }),
         onClick: submitAdd,
       }, '添加')),
     h('div', { className: 'cdx-dialog-hint', id: 'cdx-wm-add-hint' }, '可添加尚无对话的目录；只接受绝对路径。'),
+    directoryError ? h('div', { className: 'cdx-dialog-error', id: 'cdx-wm-directory-error', role: 'alert' }, directoryError) : null,
     addError ? h('div', { className: 'cdx-dialog-error', id: 'cdx-wm-add-error', role: 'alert' }, addError) : null,
     showFilter ? h('div', { className: 'cdx-wm-filter-row' },
       h(P.Input, {
@@ -4698,7 +4786,8 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
           'data-workspace-action': 'restore', 'data-workspace-key': item.id,
           'aria-label': `恢复工作区 ${item.id}`, title: `恢复工作区 ${item.id}`,
           onClick: () => restoreOption(item),
-        }, '恢复')))) : null))
+        }, '恢复')))) : null,
+    directoryFlow))
 }
 
 function SettingsRow({ title, description, children, stacked, className }) {
@@ -5017,7 +5106,7 @@ function useCodexAccount() {
 
 // ---------------------------------------------------------------- page
 
-function CodexPage() {
+function CodexPage({ renderFactorySlot } = {}) {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
@@ -8937,6 +9026,7 @@ function CodexPage() {
       onRestoreAll: restoreAllManagedWorkspaces,
       onResetOrder: resetManagedWorkspaceOrder,
       onClose: closeWorkspaceManager,
+      renderFactorySlot,
     }) : null,
     cwdOpen ? h(CwdDialog, {
       initial: cwdInitial,
@@ -8973,8 +9063,8 @@ class CodexPanelBoundary extends Component {
   }
 }
 
-function CodexPanel() {
-  return h(CodexPanelBoundary, null, h(CodexPage))
+function CodexPanel(props) {
+  return h(CodexPanelBoundary, null, h(CodexPage, { renderFactorySlot: props && props.renderFactorySlot }))
 }
 
 function CodexSidebarIcon(props) {

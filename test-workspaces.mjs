@@ -36,6 +36,7 @@ const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   buildWorkspaceOptions,
   workspaceMatchesFilter,
   filterWorkspaceOptions,
+  directoryPickerErrorMessage,
   workspaceMatchesThread,
   workspaceMenuValue,
   loadStoredWorkspaceCwd,
@@ -788,4 +789,13 @@ test('workspace restore all: unhides usable entries, adds only non-candidates as
     defaultCwd: '',
   })
   assert.deepEqual(plain(rawHidden), rawSnapshot)
+})
+
+test('directoryPickerErrorMessage: formats string and error messages with fallback', () => {
+  assert.equal(api.directoryPickerErrorMessage('  目录不可读  '), '选择目录失败：目录不可读')
+  assert.equal(api.directoryPickerErrorMessage(new Error(' 权限不足 ')), '选择目录失败：权限不足')
+  assert.equal(api.directoryPickerErrorMessage({ message: ' 文件夹已存在 ' }), '选择目录失败：文件夹已存在')
+  for (const value of ['', '   ', null, undefined, 42, {}, { message: 42 }]) {
+    assert.equal(api.directoryPickerErrorMessage(value), '选择目录失败：未知错误')
+  }
 })
