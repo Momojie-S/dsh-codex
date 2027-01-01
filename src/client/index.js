@@ -261,7 +261,7 @@ const CSS = `
 .cdx-textarea { width:100%; min-height:36px; max-height:200px; margin:0; padding:4px 20px 0; border:none; outline:none; resize:none; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-y:auto; }
 .cdx-textarea::placeholder { color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-composer-bar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; padding:6px 14px 10px 18px; min-width:0; }
-.cdx-composer-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; min-width:0; flex:1; }
+.cdx-composer-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1; }
 .cdx-picker { display:inline-flex; min-width:0; max-width:100%; }
 .cdx-picker-trigger { display:inline-flex; align-items:center; gap:4px; height:28px; max-width:100%; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; cursor:pointer; }
 .cdx-picker-trigger:disabled { opacity:.45; cursor:default; }
@@ -272,7 +272,7 @@ const CSS = `
 .cdx-picker-chevron.open { transform:rotate(180deg); }
 .cdx-plan-btn.cdx-plan-btn { height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; }
 .cdx-plan-btn.active.cdx-plan-btn { color:var(--dsw-alias-state-business-primary,#4176e6); border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); }
-.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; height:28px; min-width:0; max-width:260px; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; font-family:inherit; cursor:pointer; }
+.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; height:28px; min-width:0; max-width:120px; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; font-family:inherit; cursor:pointer; }
 .cdx-cwd-chip:disabled { opacity:.45; cursor:default; }
 .cdx-cwd-chip-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-dialog-body { display:flex; flex-direction:column; gap:8px; min-width:0; width:100%; }
@@ -280,7 +280,7 @@ const CSS = `
 .cdx-cwd-input input { width:100%; font-size:14px; }
 .cdx-dialog-hint { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-dialog-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); }
-.cdx-cwd-field { display:flex; flex:1; min-width:140px; max-width:340px; }
+.cdx-cwd-field { display:flex; flex:1; min-width:120px; max-width:340px; }
 .cdx-cwd-field input { font-size:12px; }
 .cdx-composer-send { flex:none; display:flex; align-items:center; }
 .cdx-send.cdx-send { flex:none; width:36px; height:36px; min-width:36px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--dsw-alias-label-primary,#0f1115); color:var(--dsw-alias-bg-base,#fff); border:none; }
@@ -645,8 +645,37 @@ function serviceTierFromThreadResult(result) {
   return validServiceTier(result.serviceTier)
 }
 
+const REASONING_SUMMARY_CHOICES = [
+  { id: '', text: '默认', description: '沿用服务端当前的推理摘要设置。' },
+  { id: 'auto', text: '自动', description: '由服务端自动决定推理摘要。' },
+  { id: 'concise', text: '简洁', description: '生成较短的推理摘要。' },
+  { id: 'detailed', text: '详细', description: '生成较详细的推理摘要。' },
+  { id: 'none', text: '关闭', description: '不生成推理摘要。' },
+]
+
+function validReasoningSummary(value) {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  return REASONING_SUMMARY_CHOICES.some((choice) => choice.id !== '' && choice.id === trimmed) ? trimmed : ''
+}
+
+function reasoningSummaryOptions() {
+  return REASONING_SUMMARY_CHOICES.map((choice) => ({
+    id: choice.id,
+    text: choice.text,
+    label: choice.text,
+    description: choice.description,
+  }))
+}
+
+function reasoningSummaryLabel(value) {
+  const id = validReasoningSummary(value)
+  const found = REASONING_SUMMARY_CHOICES.find((choice) => choice.id === id)
+  return found ? found.text : '默认'
+}
+
 function loadChatPrefs() {
-  const empty = { model: '', effort: '', serviceTier: '', mode: '' }
+  const empty = { model: '', effort: '', serviceTier: '', mode: '', summary: '' }
   try {
     if (typeof localStorage === 'undefined') return empty
     const raw = localStorage.getItem(CHAT_PREFS_STORAGE_KEY)
@@ -658,6 +687,7 @@ function loadChatPrefs() {
       effort: typeof parsed.effort === 'string' ? parsed.effort.trim() : '',
       serviceTier: validServiceTier(parsed.serviceTier),
       mode: typeof parsed.mode === 'string' ? parsed.mode.trim() : '',
+      summary: validReasoningSummary(parsed.summary),
     }
   } catch {
     return empty
@@ -672,6 +702,7 @@ function saveChatPrefs(prefs) {
       effort: typeof prefs.effort === 'string' ? prefs.effort.trim() : '',
       serviceTier: validServiceTier(prefs.serviceTier),
       mode: typeof prefs.mode === 'string' ? prefs.mode.trim() : '',
+      summary: validReasoningSummary(prefs.summary),
     }))
   } catch { /* 浏览器禁用存储时只保留当前页面状态 */ }
 }
@@ -2885,6 +2916,8 @@ function CodexPage() {
   const selectedEffortRef = useRef(initialChatPrefs.effort)
   const [selectedServiceTier, setSelectedServiceTier] = useState(initialChatPrefs.serviceTier)
   const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
+  const [selectedSummary, setSelectedSummary] = useState(initialChatPrefs.summary)
+  const selectedSummaryRef = useRef(initialChatPrefs.summary)
   const [catalogStatus, setCatalogStatus] = useState({ phase: 'idle', message: '' })
   const catalogLoadEpochRef = useRef(0)
   const [catalogLoaded, setCatalogLoaded] = useState(false)
@@ -3196,6 +3229,7 @@ function CodexPage() {
   useEffect(() => { selectedModelRef.current = selectedModel }, [selectedModel])
   useEffect(() => { selectedEffortRef.current = selectedEffort }, [selectedEffort])
   useEffect(() => { selectedServiceTierRef.current = selectedServiceTier }, [selectedServiceTier])
+  useEffect(() => { selectedSummaryRef.current = selectedSummary }, [selectedSummary])
   useEffect(() => { modeIdRef.current = modeId }, [modeId])
   useEffect(() => { approvalPolicyRef.current = approvalPolicy }, [approvalPolicy])
   useEffect(() => { collabModeRef.current = collabMode }, [collabMode])
@@ -4148,6 +4182,9 @@ function CodexPage() {
     setSelectedEffort(modelChoice.effort)
     selectedServiceTierRef.current = modelChoice.serviceTier
     setSelectedServiceTier(modelChoice.serviceTier)
+    const summaryChoice = validReasoningSummary(chatPrefsRef.current.summary)
+    selectedSummaryRef.current = summaryChoice
+    setSelectedSummary(summaryChoice)
     const modeChoice = defaultModeChoice()
     modeIdRef.current = modeChoice.mode
     setModeId(modeChoice.mode)
@@ -4273,6 +4310,7 @@ function CodexPage() {
       let model = selectedModelRef.current
       let effort = selectedEffortRef.current
       let serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
+      const summary = validReasoningSummary(selectedSummaryRef.current)
       const mode = modeIdRef.current
       const approval = approvalPolicyRef.current
       let effectiveMode = mode
@@ -4338,6 +4376,7 @@ function CodexPage() {
         input: [{ type: 'text', text }],
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
+        ...(summary ? { summary } : {}),
         ...(serviceTier ? { serviceTier } : {}),
         ...(effectiveMode ? { permissions: effectiveMode } : {}),
         ...(effectiveApproval ? { approvalPolicy: effectiveApproval } : {}),
@@ -4500,6 +4539,13 @@ function CodexPage() {
     selectedServiceTierRef.current = next
     setSelectedServiceTier(next)
     updateChatPrefs({ serviceTier: next })
+  }
+
+  const handleSummaryChange = (id) => {
+    const next = validReasoningSummary(id)
+    selectedSummaryRef.current = next
+    setSelectedSummary(next)
+    updateChatPrefs({ summary: next })
   }
 
   const togglePlanMode = () => {
@@ -5437,6 +5483,15 @@ function CodexPage() {
                   display: effortLabel(selectedEffort),
                   triggerClassName: 'cdx-effort-trigger',
                 }) : null,
+                h(MenuPicker, {
+                  value: selectedSummary,
+                  options: reasoningSummaryOptions(),
+                  onChange: handleSummaryChange,
+                  icon: h(P.IconWrapLinesOutlineRegular, { size: 14 }),
+                  ariaLabel: `推理摘要，当前：${reasoningSummaryLabel(selectedSummary)}`,
+                  display: reasoningSummaryLabel(selectedSummary),
+                  triggerClassName: 'cdx-summary-trigger',
+                }),
                 modelOptions.length > 0 || selectedModel ? h(MenuPicker, {
                   value: selectedServiceTier,
                   options: serviceTierOptions,
