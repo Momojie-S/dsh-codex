@@ -59,6 +59,7 @@ const CSS = `
 .cdx-root * { box-sizing:border-box; }
 .cdx-root button, .cdx-root input, .cdx-root select, .cdx-root textarea { font-family:inherit; }
 .cdx-root button { -webkit-tap-highlight-color:transparent; }
+.cdx-side-swipe-edge { display:none; }
 
 /* ---------------- inner thread list ---------------- */
 .cdx-side { width:var(--cdx-sidebar-width,264px); flex:none; display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1,#f9fafb)); border-right:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
@@ -438,6 +439,7 @@ const CSS = `
   .cdx-root[data-mobile-pane="list"] .cdx-main { display:none; }
   .cdx-root[data-mobile-pane="chat"] .cdx-side { display:none; }
   .cdx-side { width:100%; border-right:none; }
+  .cdx-side-swipe-edge { display:block; position:absolute; inset:0 auto 0 0; z-index:1; width:max(20px, env(safe-area-inset-left, 0px)); touch-action:pan-y; overscroll-behavior-x:contain; }
   .cdx-side-resizer { display:none; }
   .cdx-side-head { padding:12px 12px 8px; }
   .cdx-brand-row { padding:0 2px 8px; }
@@ -476,7 +478,7 @@ const CSS = `
   .cdx-load-error { margin:10vh auto 0; padding:16px 14px 14px; border-radius:14px; }
   .cdx-load-retry.cdx-load-retry { height:40px; min-height:40px; padding:0 18px; font-size:14px; }
   .cdx-side-foot { padding:10px 14px 12px; }
-  .cdx-header { padding:8px 10px 0; }
+  .cdx-header { position:relative; z-index:2; padding:8px 10px 0; }
   .cdx-title-row { min-height:40px; gap:8px; }
   .cdx-title-cluster { gap:4px; }
   .cdx-back-btn.cdx-back-btn { display:inline-flex; width:40px; height:40px; min-width:40px; padding:0; }
@@ -495,7 +497,7 @@ const CSS = `
   .cdx-msg-action.cdx-msg-action { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
   .cdx-tool-card { padding:2px 8px; }
   .cdx-tool-sub { max-width:100%; }
-  .cdx-composer-wrap { padding:0 6px max(6px, env(safe-area-inset-bottom)); }
+  .cdx-composer-wrap { z-index:2; padding:0 6px max(6px, env(safe-area-inset-bottom)); }
   .cdx-jump-bottom.cdx-jump-bottom { top:-48px; height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-composer { border-radius:24px; min-height:92px; padding-top:7px; }
   .cdx-textarea { padding:2px 14px 0; max-height:160px; font-size:16px; line-height:24px; }
@@ -1460,6 +1462,28 @@ function clampSidebarWidth(value, viewportWidth) {
   const parsed = Number(value)
   const width = Number.isFinite(parsed) ? parsed : DEFAULT_SIDEBAR_WIDTH
   return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(sidebarMaxWidth(viewportWidth), width)))
+}
+
+const SWIPE_BACK_OPEN_DISTANCE = 56
+const SWIPE_BACK_START_DISTANCE = 6
+const SWIPE_BACK_DIRECTION_RATIO = 1.25
+
+function swipeBackDeltas(startX, startY, endX, endY) {
+  const horizontal = Number(endX) - Number(startX)
+  const vertical = Math.abs(Number(endY) - Number(startY))
+  if (!Number.isFinite(horizontal) || !Number.isFinite(vertical)) return null
+  return { horizontal, vertical }
+}
+
+function swipeBackDragStarted(startX, startY, endX, endY) {
+  const deltas = swipeBackDeltas(startX, startY, endX, endY)
+  return Boolean(deltas && deltas.horizontal >= SWIPE_BACK_START_DISTANCE && deltas.horizontal >= deltas.vertical * SWIPE_BACK_DIRECTION_RATIO)
+}
+
+function swipeBackShouldOpen(startX, startY, endX, endY, canceled = false) {
+  if (canceled) return false
+  const deltas = swipeBackDeltas(startX, startY, endX, endY)
+  return Boolean(deltas && deltas.horizontal >= SWIPE_BACK_OPEN_DISTANCE && deltas.horizontal >= deltas.vertical * SWIPE_BACK_DIRECTION_RATIO)
 }
 
 function sidebarStorageObject() {
@@ -4440,6 +4464,7 @@ function CodexPage() {
   const layoutWidthRef = useRef(layoutWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
   const sidebarDragRef = useRef(null)
+  const sidebarSwipeRef = useRef(null)
   const sidebarToggleRef = useRef(null)
   const rootRef = useRef(null)
   const [modeId, setModeId] = useState(initialModeId)
@@ -4837,6 +4862,18 @@ function CodexPage() {
       window.removeEventListener('resize', measureLayout)
       if (observer) observer.disconnect()
     }
+  }, [])
+  useEffect(() => {
+    if (pane !== 'chat' || viewportWidth > SIDEBAR_MOBILE_MAX_WIDTH) {
+      const swipe = sidebarSwipeRef.current
+      sidebarSwipeRef.current = null
+      if (swipe && typeof swipe.detachFallback === 'function') swipe.detachFallback()
+    }
+  }, [pane, viewportWidth])
+  useEffect(() => () => {
+    const swipe = sidebarSwipeRef.current
+    sidebarSwipeRef.current = null
+    if (swipe && typeof swipe.detachFallback === 'function') swipe.detachFallback()
   }, [])
   useEffect(() => { profilesRef.current = profiles }, [profiles])
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
@@ -7386,6 +7423,73 @@ function CodexPage() {
     if (event.preventDefault) event.preventDefault()
     setSidebarWidth(widths[event.key], true)
   }
+  const beginBackSwipe = (event) => {
+    if (!mobileLayout || pane !== 'chat' || sidebarSwipeRef.current !== null) return
+    if (event.isPrimary === false) return
+    if (event.button !== undefined && event.button !== 0) return
+    const clientX = Number(event.clientX)
+    const clientY = Number(event.clientY)
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return
+    const pointerId = event.pointerId ?? 1
+    const swipe = { pointerId, startX: clientX, startY: clientY, dragging: false, detachFallback: null }
+    sidebarSwipeRef.current = swipe
+    let captured = false
+    try {
+      const target = event.currentTarget
+      if (target && typeof target.setPointerCapture === 'function') {
+        target.setPointerCapture(pointerId)
+        captured = typeof target.hasPointerCapture === 'function' ? target.hasPointerCapture(pointerId) : true
+      }
+    } catch { /* 无法捕获时退回窗口级监听，指针离开手势区后仍可收尾 */ }
+    if (!captured && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const handleWindowMove = (nativeEvent) => { moveBackSwipe(nativeEvent) }
+      const handleWindowEnd = (nativeEvent) => { finishBackSwipe(nativeEvent) }
+      const detachFallback = () => {
+        window.removeEventListener('pointermove', handleWindowMove)
+        window.removeEventListener('pointerup', handleWindowEnd)
+        window.removeEventListener('pointercancel', handleWindowEnd)
+      }
+      window.addEventListener('pointermove', handleWindowMove, { passive: false })
+      window.addEventListener('pointerup', handleWindowEnd)
+      window.addEventListener('pointercancel', handleWindowEnd)
+      swipe.detachFallback = detachFallback
+      if (sidebarSwipeRef.current !== swipe) detachFallback()
+    }
+  }
+  const moveBackSwipe = (event) => {
+    const swipe = sidebarSwipeRef.current
+    if (!swipe || swipe.pointerId !== (event.pointerId ?? 1)) return
+    if (!swipe.dragging) {
+      if (!swipeBackDragStarted(swipe.startX, swipe.startY, event.clientX, event.clientY)) return
+      swipe.dragging = true
+    }
+    if (event.preventDefault) event.preventDefault()
+  }
+  const finishBackSwipe = (event) => {
+    const swipe = sidebarSwipeRef.current
+    if (!swipe || swipe.pointerId !== (event.pointerId ?? 1)) return
+    const detachFallback = swipe.detachFallback
+    const shouldOpen = event.type !== 'pointercancel'
+      && swipe.dragging
+      && swipeBackShouldOpen(swipe.startX, swipe.startY, event.clientX, event.clientY)
+    sidebarSwipeRef.current = null
+    if (typeof detachFallback === 'function') detachFallback()
+    try {
+      if (event.currentTarget && typeof event.currentTarget.releasePointerCapture === 'function') {
+        event.currentTarget.releasePointerCapture(swipe.pointerId)
+      }
+    } catch { /* 浏览器可能已自动释放指针捕获 */ }
+    if (shouldOpen && mobileLayout && pane === 'chat') {
+      if (event.preventDefault) event.preventDefault()
+      setPane('list')
+    }
+  }
+  const handleBackSwipeCaptureLoss = (event) => {
+    const swipe = sidebarSwipeRef.current
+    if (!swipe || swipe.pointerId !== (event.pointerId ?? 1)) return
+    sidebarSwipeRef.current = null
+    if (typeof swipe.detachFallback === 'function') swipe.detachFallback()
+  }
 
   return h('div', {
     className: `cdx-root${sidebarResizing ? ' resizing' : ''}`,
@@ -7394,6 +7498,15 @@ function CodexPage() {
     style: { '--cdx-sidebar-width': `${sidebarWidth}px` },
   },
     h('style', null, CSS),
+    mobileLayout && pane === 'chat' ? h('div', {
+      className: 'cdx-side-swipe-edge',
+      'aria-hidden': 'true',
+      onPointerDown: beginBackSwipe,
+      onPointerMove: moveBackSwipe,
+      onPointerUp: finishBackSwipe,
+      onPointerCancel: finishBackSwipe,
+      onLostPointerCapture: handleBackSwipeCaptureLoss,
+    }) : null,
     // ---- side ----
     h('aside', { className: `cdx-side${sidebarRail ? ' collapsed' : ''}` },
       h('div', { className: 'cdx-side-head' },
