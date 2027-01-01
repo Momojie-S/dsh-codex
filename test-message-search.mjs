@@ -21,6 +21,7 @@ globalThis.__searchApi = {
   searchDateBoundary,
   threadMatchesSearchDates,
   searchDateRangeInvalid,
+  findSearchMessageKey,
   searchResultMatches,
 }
 `
@@ -131,6 +132,43 @@ test('search date range validation: only two valid dates in reverse order are in
   assert.equal(api.searchDateRangeInvalid('2027-01-11', 'invalid'), false)
   assert.equal(api.searchDateRangeInvalid(null, undefined), false)
   assert.equal(api.searchDateRangeInvalid(42, '2027-01-10'), false)
+})
+
+test('findSearchMessageKey: finds the first loaded user/assistant message containing a trimmed case-insensitive query', () => {
+  const thread = {
+    turns: [
+      {
+        id: 't1',
+        items: [
+          { id: 'reason1', type: 'reasoning', text: 'needle in reasoning' },
+          { id: 'user1', type: 'userMessage', content: [{ type: 'text', text: '第一段' }, { type: 'image', url: 'https://example.test/a.png' }, { type: 'text', text: 'NEEDLE 在这里' }] },
+          { id: 'agent1', type: 'agentMessage', text: '回答' },
+        ],
+      },
+      {
+        id: 't2',
+        items: [
+          { id: 'agent2', type: 'agentMessage', text: 'AnswerKey in answer' },
+          { id: 'user2', type: 'userMessage', content: [{ type: 'text', text: 'again needle' }] },
+        ],
+      },
+      { id: 't3', items: [{ id: 'user3', type: 'userMessage', content: 'string content needle' }] },
+    ],
+  }
+  assert.equal(api.findSearchMessageKey(thread, ' needle '), 't1-user1')
+  assert.equal(api.findSearchMessageKey(thread, 'answerkey'), 't2-agent2')
+  assert.equal(api.findSearchMessageKey(thread, 'ANSWERKEY'), 't2-agent2')
+  assert.equal(api.findSearchMessageKey(thread, 'again'), 't2-user2')
+  assert.equal(api.findSearchMessageKey(thread, '第一段'), 't1-user1')
+  assert.equal(api.findSearchMessageKey(thread, 'string content'), 't3-user3')
+  assert.equal(api.findSearchMessageKey(thread, 'needle in reasoning'), '')
+  assert.equal(api.findSearchMessageKey(thread, 'missing'), '')
+  assert.equal(api.findSearchMessageKey(thread, '   '), '')
+  assert.equal(api.findSearchMessageKey(thread, null), '')
+  assert.equal(api.findSearchMessageKey(null, 'needle'), '')
+  assert.equal(api.findSearchMessageKey({ turns: 'bad' }, 'needle'), '')
+  assert.equal(api.findSearchMessageKey({ turns: [{ id: '', items: [{ id: 'x', type: 'agentMessage', text: 'needle' }] }, { id: 't', items: [{ id: 'x', type: 'agentMessage', text: 'needle' }] }] }, 'needle'), 't-x')
+  assert.equal(api.findSearchMessageKey({ turns: [{ id: 't', items: [{ type: 'agentMessage', text: 'needle' }] }] }, 'needle'), '')
 })
 
 test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {

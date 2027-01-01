@@ -152,6 +152,9 @@ const CSS = `
 .cdx-welcome-title { font-size:22px; line-height:30px; font-weight:600; letter-spacing:.2px; margin-bottom:6px; }
 .cdx-welcome-sub { font-size:13px; line-height:22px; color:var(--dsw-alias-label-tertiary,#81858c); max-width:460px; }
 .cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; min-width:0; }
+.cdx-msg-search-hit { border-radius:12px; outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:4px; }
+.cdx-msg-user.cdx-msg-search-hit { outline:none; }
+.cdx-msg-user.cdx-msg-search-hit .cdx-msg-user-stack { border-radius:12px; outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:4px; }
 .cdx-msg-user-stack { display:flex; flex-direction:column; align-items:flex-end; gap:2px; max-width:72%; min-width:0; }
 .cdx-msg-user-stack .cdx-bubble { max-width:100%; }
 .cdx-msg-pending { opacity:.72; }
@@ -484,6 +487,7 @@ const TURN_MODEL_UNAVAILABLE_TITLE = '该回合使用的模型未记录，无法
 const NEW_DRAFT_KEY = Symbol('new-draft')
 const NEAR_BOTTOM_PX = 180
 const SEARCH_DEBOUNCE_MS = 250
+const SEARCH_JUMP_HIGHLIGHT_MS = 4000
 const NON_TOOL_ACTIVITY_TYPES = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'])
 
 const USAGE_LIMIT_STORAGE_KEY = 'dsh-codex-usage-limit-v1'
@@ -830,6 +834,35 @@ function searchDateRangeInvalid(from, to) {
   if (start.year !== end.year) return start.year > end.year
   if (start.month !== end.month) return start.month > end.month
   return start.day > end.day
+}
+
+function searchMessageMatchText(item) {
+  if (!item || typeof item !== 'object') return ''
+  if (item.type === 'agentMessage') return typeof item.text === 'string' ? item.text : ''
+  if (item.type !== 'userMessage') return ''
+  if (typeof item.content === 'string') return item.content
+  if (!Array.isArray(item.content)) return ''
+  return item.content
+    .map((part) => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : ''))
+    .filter((text) => text !== '')
+    .join('\n')
+}
+
+function findSearchMessageKey(thread, query) {
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  if (needle === '' || !thread || typeof thread !== 'object') return ''
+  const turns = Array.isArray(thread.turns) ? thread.turns : []
+  for (const turn of turns) {
+    if (!turn || typeof turn !== 'object' || typeof turn.id !== 'string' || turn.id === '') continue
+    const items = Array.isArray(turn.items) ? turn.items : []
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || item.id === '') continue
+      if (item.type !== 'userMessage' && item.type !== 'agentMessage') continue
+      const text = searchMessageMatchText(item)
+      if (text !== '' && text.toLowerCase().includes(needle)) return `${turn.id}-${item.id}`
+    }
+  }
+  return ''
 }
 
 function searchResultMatches(result) {
@@ -2404,18 +2437,19 @@ function PlanItem({ item, cwd, timeMs }) {
 function renderItem(item, key, ctx) {
   if (!item || typeof item !== 'object') return null
   const streaming = Boolean(ctx && ctx.streaming)
+  const searchHit = Boolean(ctx && ctx.searchHit)
   const timeMs = ctx && typeof ctx.timeMs === 'number' && Number.isFinite(ctx.timeMs) ? ctx.timeMs : null
   const turnModel = ctx && typeof ctx.turnModel === 'string' ? ctx.turnModel : ''
   switch (item.type) {
     case 'userMessage': {
       const text = joinTextParts(item.content)
-      return h('div', { className: 'cdx-msg-user', key },
+      return h('div', { className: `cdx-msg-user${searchHit ? ' cdx-msg-search-hit' : ''}`, key, tabIndex: searchHit ? -1 : undefined },
         h('div', { className: 'cdx-msg-user-stack' },
           timeMs !== null ? h(ItemTime, { ms: timeMs }) : null,
           h(P.UserMessageBubble, { className: 'cdx-bubble' }, text)))
     }
     case 'agentMessage':
-      return h('div', { className: 'cdx-msg-assistant', key },
+      return h('div', { className: `cdx-msg-assistant${searchHit ? ' cdx-msg-search-hit' : ''}`, key, tabIndex: searchHit ? -1 : undefined },
         h('div', { className: 'cdx-msg-meta' },
           timeMs !== null ? h(ItemTime, { ms: timeMs }) : null,
           h(TurnModelLabel, { model: turnModel, models: ctx && ctx.models })),
@@ -3085,7 +3119,9 @@ function CodexPage() {
   const [searchSort, setSearchSort] = useState('newest')
   const [searchFrom, setSearchFrom] = useState('')
   const [searchTo, setSearchTo] = useState('')
+  const [searchJump, setSearchJump] = useState(null)
   const searchEpochRef = useRef(0)
+  const searchJumpSeqRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [pane, setPane] = useState('list')
   const [renameOpen, setRenameOpen] = useState(false)
@@ -4349,6 +4385,7 @@ function CodexPage() {
   const startNew = () => {
     selectedIdRef.current = null
     setSelectedId(null)
+    setSearchJump(null)
     setActiveThread(null)
     setLoadingThread(false)
     setAlert('')
@@ -4378,8 +4415,15 @@ function CodexPage() {
     focusComposer()
   }
 
-  const openThread = async (id) => {
+  const openThread = async (id, jumpQuery = '') => {
     if (!id || busy) return
+    const queryForJump = typeof jumpQuery === 'string' ? jumpQuery.trim() : ''
+    if (queryForJump !== '') {
+      searchJumpSeqRef.current += 1
+      setSearchJump({ threadId: id, query: queryForJump, token: searchJumpSeqRef.current })
+    } else {
+      setSearchJump(null)
+    }
     const returningFromList = pane === 'list'
     setPane('chat')
     if (selectedIdRef.current === id && activeThreadRef.current) {
@@ -5000,6 +5044,47 @@ function CodexPage() {
     if (recordActiveMessageTimes(thread, messageTimesRef.current)) saveStoredMessageTimes(messageTimesRef.current)
   }, [activeThread])
 
+  const activeThreadIdForSearchJump = activeThread && typeof activeThread.id === 'string' ? activeThread.id : null
+  // 搜索结果定位：首帧找到高亮条目后滚动到可视区中央并聚焦，4 秒后移除高亮。
+  useEffect(() => {
+    const target = searchJump
+    if (!target) return undefined
+    if (selectedId !== target.threadId) {
+      if (!loadingThread) setSearchJump(null)
+      return undefined
+    }
+    if (pane !== 'chat') {
+      setSearchJump(null)
+      return undefined
+    }
+    if (loadingThread) return undefined
+    if (activeThreadIdForSearchJump !== target.threadId) {
+      setSearchJump(null)
+      return undefined
+    }
+    const node = scrollRef.current ? scrollRef.current.querySelector('.cdx-msg-search-hit') : null
+    if (!node) {
+      setSearchJump(null)
+      return undefined
+    }
+    forceScrollRef.current = false
+    followPresentRef.current = false
+    if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center' })
+    if (typeof node.focus === 'function') node.focus({ preventScroll: true })
+    const scroller = scrollRef.current
+    if (scroller) {
+      const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+      const following = distance < NEAR_BOTTOM_PX
+      followPresentRef.current = following
+      lastScrollTopRef.current = scroller.scrollTop
+      setShowJumpToBottom(!following)
+    }
+    const timer = setTimeout(() => {
+      setSearchJump((current) => (current && current.token === target.token ? null : current))
+    }, SEARCH_JUMP_HIGHLIGHT_MS)
+    return () => clearTimeout(timer)
+  }, [searchJump, selectedId, pane, loadingThread, activeThreadIdForSearchJump])
+
   const handleScroll = (event) => {
     const el = event.currentTarget
     if (el.clientHeight === 0 || el.scrollHeight === 0) return
@@ -5234,6 +5319,7 @@ function CodexPage() {
   const renderItems = (thread) => {
     const turns = Array.isArray(thread.turns) ? thread.turns : []
     const hideToolActivity = hiddenToolActivitySet.has(thread.id)
+    const searchHitKey = searchJump && thread.id === searchJump.threadId ? findSearchMessageKey(thread, searchJump.query) : ''
     const nodes = []
     for (const turn of turns) {
       const items = Array.isArray(turn.items) ? turn.items : []
@@ -5249,7 +5335,8 @@ function CodexPage() {
         const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
         const timeMs = itemMessageTimeMs(thread.id, turn.id, item, messageTimesRef.current)
         const turnModel = turnModelFor(thread.id, turn, turnModelsRef.current)
-        const node = renderItem(item, `${turn.id}-${item && item.id}`, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '', timeMs, turnModel, models })
+        const itemKey = `${turn.id}-${item && item.id}`
+        const node = renderItem(item, itemKey, { streaming, actions, cwd: typeof thread.cwd === 'string' ? thread.cwd : '', timeMs, turnModel, models, searchHit: itemKey === searchHitKey })
         if (node) nodes.push(node)
       }
       for (const pendingSteer of pendingSteers) {
@@ -5533,7 +5620,7 @@ function CodexPage() {
                 type: 'button',
                 className: 'cdx-thread-open',
                 'aria-busy': running ? 'true' : 'false',
-                onClick: () => { void openThread(thread.id) },
+                onClick: () => { void openThread(thread.id, searchQuery) },
                 title: threadTitle(thread),
               },
                 h('span', { className: 'cdx-thread-main' },
