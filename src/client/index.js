@@ -1843,6 +1843,7 @@ function isAbsoluteCwd(value) {
 
 const WORKSPACE_STORAGE_KEY = 'dsh-codex-workspace-v1'
 const WORKSPACE_REGISTRY_STORAGE_KEY = 'dsh-codex-workspaces-v1'
+const WORKSPACE_COLLAPSED_STORAGE_KEY = 'dsh-codex-workspace-collapsed-v1'
 const WORKSPACE_ALL_OPTION_ID = '__all__'
 const WORKSPACE_MANAGE_OPTION_ID = '__manage_workspaces__'
 const WORKSPACE_NAME_MAX_LENGTH = 80
@@ -2671,7 +2672,7 @@ function MenuPicker({ value, options, onChange, ariaLabel, icon, display, classN
 
 function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display }) {
   const [open, setOpen] = useState(false)
-  const [collapsedIds, setCollapsedIds] = useState([])
+  const [collapsedIds, setCollapsedIds] = useState(() => loadStoredIdList(WORKSPACE_COLLAPSED_STORAGE_KEY))
   const [query, setQuery] = useState('')
   const list = Array.isArray(options) ? options : []
   const searching = typeof query === 'string' && query.trim() !== ''
@@ -2683,6 +2684,16 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
     () => (searching ? workspaceSearchOptions(list, query) : workspaceTreeItems(list, collapsedIds)),
     [list, collapsedIds, searching, query],
   )
+  useEffect(() => { saveStoredIdList(WORKSPACE_COLLAPSED_STORAGE_KEY, collapsedIds) }, [collapsedIds])
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key === WORKSPACE_COLLAPSED_STORAGE_KEY || event.key === null) {
+        setCollapsedIds(loadStoredIdList(WORKSPACE_COLLAPSED_STORAGE_KEY))
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
   const anchor = h('button', {
     type: 'button',
     className: `cdx-picker-trigger${open ? ' open' : ''} cdx-workspace-picker`,
@@ -2710,7 +2721,7 @@ function WorkspacePicker({ value, options, onChange, icon, ariaLabel, display })
     if (id !== value) onChange(id)
   }
   const toggleCollapsed = (id) => {
-    setCollapsedIds((previous) => (previous.includes(id) ? previous.filter((key) => key !== id) : [...previous, id]))
+    setCollapsedIds((previous) => toggleStoredId(previous, id))
   }
   const allItem = {
     id: WORKSPACE_ALL_OPTION_ID,
