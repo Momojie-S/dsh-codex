@@ -3353,13 +3353,14 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const items = [
     { id: 'pin', label: pinned ? '取消置顶' : '置顶对话', icon: h('span', { className: 'cdx-menu-icon' }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 16 })) },
     { id: 'toolActivity', label: hideToolActivity ? '显示工具活动' : '隐藏工具活动', icon: h('span', { className: 'cdx-menu-icon' }, h(hideToolActivity ? P.IconEyeOutlineRegular : P.IconEyeOffOutlineRegular, { size: 16 })) },
     { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
+    { id: 'compact', label: '压缩上下文', disabled: compactDisabled === true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCompactOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
     { type: 'separator', id: 'sep-actions' },
     { id: 'delete', label: '删除对话', danger: true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconTrashOutlineRegular, { size: 16 })) },
@@ -3383,6 +3384,7 @@ function ThreadActionsMenu({ onRename, onFork, onArchive, onDelete, onTogglePin,
       else if (id === 'toolActivity') onToggleToolActivity()
       else if (id === 'rename') onRename()
       else if (id === 'fork') onFork()
+      else if (id === 'compact') onCompact()
       else if (id === 'archive') onArchive()
       else if (id === 'delete') onDelete()
     },
@@ -5475,6 +5477,22 @@ function CodexPage() {
     }
   }
 
+  const compactThread = async () => {
+    const id = selectedIdRef.current
+    if (!id || busy || turnRunning || activeTurn === null || threadActionBusy || forkingResponse !== null || forkingResponseRef.current !== null) return
+    setThreadActionBusy(true)
+    try {
+      await rpc('thread/compact/start', { threadId: id })
+      if (selectedIdRef.current === id) await refreshActive(id)
+    } catch (error) {
+      if (selectedIdRef.current === id) {
+        setAlert(`压缩上下文失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    } finally {
+      setThreadActionBusy(false)
+    }
+  }
+
   const forkThread = async () => {
     const id = selectedIdRef.current
     if (!id || threadActionBusy) return
@@ -6411,6 +6429,8 @@ function CodexPage() {
               onToggleToolActivity: () => toggleToolActivity(selectedIdRef.current),
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
+              onCompact: () => { void compactThread() },
+              compactDisabled: busy || turnRunning || forkingResponse !== null || activeTurn === null,
               onArchive: () => { void archiveThread() },
               onDelete: () => setDeleteOpen(true),
             }) : null)),
