@@ -321,6 +321,9 @@ const CSS = `
 .cdx-alert { display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:9px 10px 9px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12.5px; line-height:19px; overflow-wrap:anywhere; }
 .cdx-alert-text { flex:1; min-width:0; white-space:pre-wrap; }
 .cdx-alert-close.cdx-alert-close { flex:none; width:24px; height:24px; min-width:24px; padding:0; color:inherit; }
+.cdx-copy-notice { display:flex; align-items:center; gap:6px; margin-bottom:8px; padding:6px 10px 6px 12px; border-radius:12px; border:0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary,#16a34a) 45%, transparent); background:color-mix(in srgb, var(--dsw-alias-state-success-primary,#16a34a) 8%, transparent); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; }
+.cdx-copy-notice-icon { display:inline-flex; flex:none; color:var(--dsw-alias-state-success-primary,#16a34a); }
+.cdx-copy-notice-text { min-width:0; overflow-wrap:anywhere; }
 .cdx-catalog-notice { display:flex; align-items:center; gap:8px; margin-bottom:8px; padding:6px 8px 6px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; }
 .cdx-catalog-notice.error { border-color:var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); }
 .cdx-catalog-notice-text { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -1689,6 +1692,8 @@ function openMediaInNewWindow(url) {
 }
 
 const COPY_ERROR_PREFIX = '复制回复失败：'
+const COPY_ID_ERROR_PREFIX = '复制对话 ID 失败：'
+const COPY_ID_NOTICE_MS = 1800
 
 async function copyTextToClipboard(text) {
   let clipboardError = null
@@ -4879,13 +4884,14 @@ function SettingsRow({ title, description, children, stacked, className }) {
     children ? h('div', { className: 'cdx-settings-row-control' }, children) : null)
 }
 
-function ThreadActionsMenu({ onRename, onFork, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onCopyId, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const items = [
     { id: 'pin', label: pinned ? '取消置顶' : '置顶对话', icon: h('span', { className: 'cdx-menu-icon' }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 16 })) },
     { id: 'toolActivity', label: hideToolActivity ? '显示工具活动' : '隐藏工具活动', icon: h('span', { className: 'cdx-menu-icon' }, h(hideToolActivity ? P.IconEyeOutlineRegular : P.IconEyeOffOutlineRegular, { size: 16 })) },
     { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
+    { id: 'copyId', label: '复制对话 ID', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) },
     { id: 'compact', label: '压缩上下文', disabled: compactDisabled === true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCompactOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
     { type: 'separator', id: 'sep-actions' },
@@ -4910,6 +4916,7 @@ function ThreadActionsMenu({ onRename, onFork, onCompact, compactDisabled, onArc
       else if (id === 'toolActivity') onToggleToolActivity()
       else if (id === 'rename') onRename()
       else if (id === 'fork') onFork()
+      else if (id === 'copyId') onCopyId()
       else if (id === 'compact') onCompact()
       else if (id === 'archive') onArchive()
       else if (id === 'delete') onDelete()
@@ -5338,8 +5345,11 @@ function CodexPage({ renderFactorySlot } = {}) {
   const [cwdSaving, setCwdSaving] = useState(false)
   const [cwdError, setCwdError] = useState('')
   const [copiedResponseKey, setCopiedResponseKey] = useState(null)
+  const [copyIdNotice, setCopyIdNotice] = useState('')
   const copyTimerRef = useRef(null)
+  const copyIdTimerRef = useRef(null)
   const copyRequestEpochRef = useRef(0)
+  const copyIdRequestEpochRef = useRef(0)
   const copyMountedRef = useRef(true)
   const cwdNotifySeqRef = useRef(0)
   const cwdNotifyRef = useRef({ threadId: null, cwd: '' })
@@ -5884,6 +5894,7 @@ function CodexPage({ renderFactorySlot } = {}) {
     return () => {
       copyMountedRef.current = false
       if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null }
+      if (copyIdTimerRef.current) { clearTimeout(copyIdTimerRef.current); copyIdTimerRef.current = null }
     }
   }, [])
   useEffect(() => {
@@ -8187,6 +8198,28 @@ function CodexPage({ renderFactorySlot } = {}) {
     }
   }
 
+  const copyThreadId = async () => {
+    const id = selectedIdRef.current
+    if (typeof id !== 'string' || id === '') return
+    const epoch = ++copyIdRequestEpochRef.current
+    try {
+      await copyTextToClipboard(id)
+      if (!copyMountedRef.current || epoch !== copyIdRequestEpochRef.current) return
+      if (copyIdTimerRef.current) clearTimeout(copyIdTimerRef.current)
+      setCopyIdNotice('对话 ID 已复制。')
+      setAlert((prev) => (typeof prev === 'string' && prev.startsWith(COPY_ID_ERROR_PREFIX) ? '' : prev))
+      copyIdTimerRef.current = setTimeout(() => {
+        copyIdTimerRef.current = null
+        setCopyIdNotice('')
+      }, COPY_ID_NOTICE_MS)
+    } catch (error) {
+      if (!copyMountedRef.current || epoch !== copyIdRequestEpochRef.current) return
+      if (copyIdTimerRef.current) { clearTimeout(copyIdTimerRef.current); copyIdTimerRef.current = null }
+      setCopyIdNotice('')
+      setAlert(`${COPY_ID_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   const renderResponseActions = (thread, turn, item) => {
     const turnKey = `${thread.id}:${turn.id}`
     const copyKey = `${turnKey}:${item.id}`
@@ -8760,6 +8793,7 @@ function CodexPage({ renderFactorySlot } = {}) {
               onToggleToolActivity: () => toggleToolActivity(activeThreadId),
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
+              onCopyId: () => { void copyThreadId() },
               onCompact: () => { void compactThread() },
               compactDisabled: busy || turnRunning || forkingResponse !== null || activeTurn === null,
               onArchive: () => { void archiveThread() },
@@ -8804,6 +8838,9 @@ function CodexPage({ renderFactorySlot } = {}) {
               'aria-label': accountView.login ? '打开对话设置查看登录码' : '打开对话设置登录 ChatGPT',
               onClick: () => setSettingsOpen(true),
             }, accountView.login ? '查看登录' : '登录')) : null,
+          copyIdNotice ? h('div', { className: 'cdx-copy-notice', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
+            h('span', { className: 'cdx-copy-notice-icon', 'aria-hidden': 'true' }, h(P.IconCheckOutlineRegular, { size: 14 })),
+            h('span', { className: 'cdx-copy-notice-text' }, copyIdNotice)) : null,
           alert ? h('div', { className: 'cdx-alert' },
             h('span', { className: 'cdx-alert-text' }, alert),
             h(P.Button, {
