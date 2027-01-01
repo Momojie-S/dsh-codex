@@ -74,8 +74,11 @@ const CSS = `
 .cdx-icon-btn.cdx-icon-btn { width:30px; height:30px; min-width:30px; padding:0; background:transparent; border:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-new-btn.cdx-new-btn { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; height:38px; padding:8px 12px; border-radius:12px; font-size:14px; line-height:22px; }
-.cdx-search { display:flex; width:100%; margin-top:8px; }
+.cdx-search-row { position:relative; display:flex; align-items:center; width:100%; margin-top:8px; }
+.cdx-search { display:flex; width:100%; margin-top:0; flex:1; min-width:0; }
 .cdx-search input { font-size:13px; }
+.cdx-search-row .cdx-search input { padding-right:32px; }
+.cdx-search-clear.cdx-search-clear { position:absolute; right:4px; top:50%; transform:translateY(-50%); width:24px; height:24px; min-width:24px; padding:0; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-status-line { display:flex; align-items:center; gap:6px; padding:10px 6px 2px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-pending-hint { display:flex; align-items:center; gap:6px; width:100%; margin-top:8px; padding:8px 10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:10px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; text-align:left; cursor:pointer; }
 .cdx-list { flex:1; min-height:0; overflow-y:auto; padding:4px 8px 12px; scrollbar-width:thin; -webkit-overflow-scrolling:touch; }
@@ -310,8 +313,11 @@ const CSS = `
   .cdx-brand { font-size:16px; }
   .cdx-icon-btn.cdx-icon-btn { width:40px; height:40px; min-width:40px; border-radius:10px; }
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
-  .cdx-search { margin-top:10px; height:40px; padding:0 10px; }
+  .cdx-search-row { margin-top:10px; }
+  .cdx-search { margin-top:0; height:40px; padding:0 10px; }
   .cdx-search input { align-self:stretch; height:100%; font-size:16px; }
+  .cdx-search-row .cdx-search input { padding-right:42px; }
+  .cdx-search-clear.cdx-search-clear { right:3px; width:34px; height:34px; min-width:34px; }
   .cdx-thread { min-height:52px; padding:0; border-radius:12px; }
   .cdx-thread-open { min-height:52px; padding:10px 4px 10px 12px; }
   .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; margin-right:6px; border-radius:10px; }
@@ -2889,6 +2895,7 @@ function CodexPage() {
   const followPresentRef = useRef(true)
   const lastScrollTopRef = useRef(0)
   const textareaRef = useRef(null)
+  const searchInputRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
   const pinFocusRequestRef = useRef(null)
@@ -2917,6 +2924,11 @@ function CodexPage() {
   const usageMountedRef = useRef(true)
   const usageRefreshRef = useRef(() => {})
   const searchQuery = search.trim()
+  const clearSearch = () => {
+    setSearch('')
+    const input = searchInputRef.current
+    if (input && typeof input.focus === 'function') input.focus()
+  }
 
   const saveUsageLimitState = () => {
     try {
@@ -5082,14 +5094,23 @@ function CodexPage() {
           icon: h(P.IconPlusOutlineRegular, { size: 16 }),
           onClick: startNew,
         }, '新对话'),
-        h(P.Input, {
-          className: 'cdx-search',
-          icon: h(P.IconSearchOutlineRegular, { size: 16 }),
-          placeholder: '搜索对话',
-          value: search,
-          onChange: (event) => setSearch(event.target.value),
-          'aria-label': '搜索对话',
-        }),
+        h('div', { className: 'cdx-search-row' },
+          h(P.Input, {
+            className: 'cdx-search',
+            ref: searchInputRef,
+            icon: h(P.IconSearchOutlineRegular, { size: 16 }),
+            placeholder: '搜索对话',
+            value: search,
+            onChange: (event) => setSearch(event.target.value),
+            'aria-label': '搜索对话',
+          }),
+          search !== '' ? h(P.Button, {
+            variant: 'ghost', size: 'sm', className: 'cdx-search-clear',
+            'aria-label': '清空搜索',
+            title: '清空搜索',
+            icon: h(P.IconCloseOutlineRegular, { size: 14 }),
+            onClick: clearSearch,
+          }) : null),
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
         pending.length > 0 ? h('button', {
