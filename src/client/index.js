@@ -1681,6 +1681,17 @@ function workspaceRegistryReorder(registry, orderedKeys) {
   return { custom: current.custom.slice(), names: current.names.slice(), hidden: current.hidden.slice(), order, defaultCwd: current.defaultCwd }
 }
 
+function workspaceRegistryResetOrder(registry) {
+  const current = normalizeWorkspaceRegistry(registry)
+  return {
+    custom: current.custom.slice(),
+    names: current.names.slice(),
+    hidden: current.hidden.slice(),
+    order: [],
+    defaultCwd: current.defaultCwd,
+  }
+}
+
 function workspaceRegistrySetDefault(registry, workspaceCwd) {
   const current = normalizeWorkspaceRegistry(registry)
   const raw = typeof workspaceCwd === 'string' ? workspaceCwd.trim() : ''
@@ -3728,7 +3739,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetDefault, onRemove, onClose }) {
+function WorkspaceManagerDialog({ open, options, canResetOrder, onAdd, onRename, onMove, onSetDefault, onRemove, onResetOrder, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
@@ -3848,6 +3859,19 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
       try { input.focus({ preventScroll: true }) } catch { input.focus() }
     }
   }
+  const footer = []
+  if (canResetOrder === true) {
+    footer.push(h(P.Button, {
+      key: 'reset-order', variant: 'ghost', size: 'md', className: 'cdx-wm-reset-order',
+      title: '清除手动排序，恢复默认顺序',
+      icon: h(P.IconRefreshOutlineRegular, { size: 15 }),
+      onClick: () => {
+        pendingFocusRef.current = showFilter ? { action: 'filter' } : { action: 'add' }
+        onResetOrder()
+      },
+    }, '重置排序'))
+  }
+  footer.push(h(P.Button, { key: 'done', variant: 'primary', size: 'md', onClick: onClose }, '完成'))
   return h(P.Modal, {
     open,
     onClose,
@@ -3856,9 +3880,7 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
     closeLabel: '关闭',
     className: 'cdx-workspace-manager-dialog',
     contentClassName: 'cdx-workspace-manager-content',
-    footer: [
-      h(P.Button, { key: 'done', variant: 'primary', size: 'md', onClick: onClose }, '完成'),
-    ],
+    footer,
   }, h('div', { className: 'cdx-workspace-manager' },
     h('div', { className: 'cdx-wm-add' },
       h(P.Input, {
@@ -6675,6 +6697,9 @@ function CodexPage() {
     next[index] = swapped
     applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, next))
   }
+  const resetManagedWorkspaceOrder = () => {
+    applyWorkspaceRegistry(workspaceRegistryResetOrder(workspaceRegistryRef.current))
+  }
   const setDefaultManagedWorkspace = (option, makeDefault) => {
     const next = workspaceRegistrySetDefault(workspaceRegistryRef.current, makeDefault ? option.cwd : '')
     applyWorkspaceRegistry(next)
@@ -7562,11 +7587,13 @@ function CodexPage() {
     workspaceManagerOpen ? h(WorkspaceManagerDialog, {
       open: true,
       options: workspaceOptions,
+      canResetOrder: workspaceRegistry.order.length > 0,
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
       onMove: moveManagedWorkspace,
       onSetDefault: setDefaultManagedWorkspace,
       onRemove: removeManagedWorkspace,
+      onResetOrder: resetManagedWorkspaceOrder,
       onClose: closeWorkspaceManager,
     }) : null,
     cwdOpen ? h(CwdDialog, {

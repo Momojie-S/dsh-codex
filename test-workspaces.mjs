@@ -26,6 +26,7 @@ const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   workspaceRegistryRename,
   workspaceRegistryRemove,
   workspaceRegistryReorder,
+  workspaceRegistryResetOrder,
   workspaceRegistrySetDefault,
   workspaceDefaultNewCwd,
   workspaceRegistryHides,
@@ -559,4 +560,67 @@ test('workspace filter: matches name/path case-insensitively with slash normaliz
   assert.equal(api.workspaceMatchesFilter({ text: 'plain', description: '' }, '/'), false)
   assert.deepEqual(plain(api.filterWorkspaceOptions(null, 'x')), [])
   assert.deepEqual(plain(api.filterWorkspaceOptions({}, 'x')), [])
+})
+
+test('workspace order reset: clears order only, preserves fields and returns buildWorkspaceOptions to default candidate order', () => {
+  const base = {
+    version: 1,
+    custom: ['D:\\work\\custom'],
+    names: [{ id: 'D:/work/custom', name: '自定义' }],
+    hidden: ['D:/work/hidden'],
+    order: ['D:/work/b', 'D:/work/a'],
+    defaultCwd: 'D:\\work\\custom',
+  }
+  const baseSnapshot = plain(base)
+  const reset = plain(api.workspaceRegistryResetOrder(base))
+  assert.deepEqual(reset, {
+    custom: ['D:\\work\\custom'],
+    names: [{ id: 'D:/work/custom', name: '自定义' }],
+    hidden: ['D:/work/hidden'],
+    order: [],
+    defaultCwd: 'D:\\work\\custom',
+  })
+  assert.deepEqual(plain(base), baseSnapshot)
+  assert.deepEqual(plain(api.workspaceRegistryResetOrder({})), {
+    custom: [],
+    names: [],
+    hidden: [],
+    order: [],
+    defaultCwd: '',
+  })
+  assert.deepEqual(plain(api.workspaceRegistryResetOrder(reset)), reset)
+
+  const input = {
+    defaultCwd: 'D:/work/default',
+    threads: [{ cwd: 'D:/work/t1' }, { cwd: 'D:/work/t2' }],
+    extraCwds: ['D:/work/extra'],
+  }
+  const orderedRegistry = {
+    custom: ['D:\\work\\custom'],
+    names: [],
+    hidden: [],
+    order: ['D:/work/t2', 'D:/work/t1'],
+    defaultCwd: 'D:\\work\\remembered',
+  }
+  const ordered = plain(api.buildWorkspaceOptions({ ...input, registry: orderedRegistry }))
+  assert.deepEqual(ordered.map((option) => option.id), [
+    'D:/work/t2',
+    'D:/work/t1',
+    'D:/work/custom',
+    'D:/work/default',
+    'D:/work/extra',
+    'D:/work/remembered',
+  ])
+  const resetOptions = plain(api.buildWorkspaceOptions({
+    ...input,
+    registry: api.workspaceRegistryResetOrder(orderedRegistry),
+  }))
+  assert.deepEqual(resetOptions.map((option) => option.id), [
+    'D:/work/custom',
+    'D:/work/default',
+    'D:/work/t1',
+    'D:/work/t2',
+    'D:/work/extra',
+    'D:/work/remembered',
+  ])
 })
