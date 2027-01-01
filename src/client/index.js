@@ -820,6 +820,44 @@ function serviceTierFromThreadResult(result) {
   return validServiceTier(result.serviceTier)
 }
 
+const PERSONALITY_CHOICES = [
+  { id: '', text: '默认', description: '沿用服务端当前的人格设置。' },
+  { id: 'none', text: '无', description: '不添加人格设定。' },
+  { id: 'friendly', text: '友好', description: '使用更友好、亲切的回复风格。' },
+  { id: 'pragmatic', text: '务实', description: '使用更直接、务实的回复风格。' },
+]
+
+function validPersonality(value) {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  return PERSONALITY_CHOICES.some((choice) => choice.id !== '' && choice.id === trimmed) ? trimmed : ''
+}
+
+function personalityOptions() {
+  return PERSONALITY_CHOICES.map((choice) => ({
+    id: choice.id,
+    text: choice.text,
+    label: choice.text,
+    description: choice.description,
+  }))
+}
+
+function personalityLabel(value) {
+  const id = validPersonality(value)
+  const found = PERSONALITY_CHOICES.find((choice) => choice.id === id)
+  return found ? found.text : '默认'
+}
+
+function personalitySupported(model) {
+  return !model || typeof model !== 'object' || model.supportsPersonality !== false
+}
+
+function effectivePersonality(selected, model) {
+  const value = validPersonality(selected)
+  if (value === '' || personalitySupported(model)) return value
+  return ''
+}
+
 const REASONING_SUMMARY_CHOICES = [
   { id: '', text: '默认', description: '沿用服务端当前的推理摘要设置。' },
   { id: 'auto', text: '自动', description: '由服务端自动决定推理摘要。' },
@@ -850,7 +888,7 @@ function reasoningSummaryLabel(value) {
 }
 
 function loadChatPrefs() {
-  const empty = { model: '', effort: '', serviceTier: '', mode: '', summary: '' }
+  const empty = { model: '', effort: '', serviceTier: '', mode: '', summary: '', personality: '' }
   try {
     if (typeof localStorage === 'undefined') return empty
     const raw = localStorage.getItem(CHAT_PREFS_STORAGE_KEY)
@@ -863,6 +901,7 @@ function loadChatPrefs() {
       serviceTier: validServiceTier(parsed.serviceTier),
       mode: typeof parsed.mode === 'string' ? parsed.mode.trim() : '',
       summary: validReasoningSummary(parsed.summary),
+      personality: validPersonality(parsed.personality),
     }
   } catch {
     return empty
@@ -878,6 +917,7 @@ function saveChatPrefs(prefs) {
       serviceTier: validServiceTier(prefs.serviceTier),
       mode: typeof prefs.mode === 'string' ? prefs.mode.trim() : '',
       summary: validReasoningSummary(prefs.summary),
+      personality: validPersonality(prefs.personality),
     }))
   } catch { /* 浏览器禁用存储时只保留当前页面状态 */ }
 }
@@ -4386,6 +4426,8 @@ function CodexPage() {
   const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
   const [selectedSummary, setSelectedSummary] = useState(initialChatPrefs.summary)
   const selectedSummaryRef = useRef(initialChatPrefs.summary)
+  const [selectedPersonality, setSelectedPersonality] = useState(initialChatPrefs.personality)
+  const selectedPersonalityRef = useRef(initialChatPrefs.personality)
   const [catalogStatus, setCatalogStatus] = useState({ phase: 'idle', message: '' })
   const catalogLoadEpochRef = useRef(0)
   const [catalogLoaded, setCatalogLoaded] = useState(false)
@@ -4758,6 +4800,7 @@ function CodexPage() {
   useEffect(() => { selectedEffortRef.current = selectedEffort }, [selectedEffort])
   useEffect(() => { selectedServiceTierRef.current = selectedServiceTier }, [selectedServiceTier])
   useEffect(() => { selectedSummaryRef.current = selectedSummary }, [selectedSummary])
+  useEffect(() => { selectedPersonalityRef.current = selectedPersonality }, [selectedPersonality])
   useEffect(() => { modeIdRef.current = modeId }, [modeId])
   useEffect(() => { approvalPolicyRef.current = approvalPolicy }, [approvalPolicy])
   useEffect(() => { collabModeRef.current = collabMode }, [collabMode])
@@ -4976,6 +5019,15 @@ function CodexPage() {
       selectedServiceTierRef.current = threadServiceTier
       setSelectedServiceTier(threadServiceTier)
     }
+    if (model !== '') {
+      const foundModel = (modelsRef.current || []).find((m) => m && m.id === model)
+      const personalityBase = validPersonality(selectedPersonalityRef.current) || validPersonality(chatPrefsRef.current.personality)
+      const nextPersonality = effectivePersonality(personalityBase, foundModel)
+      if (nextPersonality !== selectedPersonalityRef.current) {
+        selectedPersonalityRef.current = nextPersonality
+        setSelectedPersonality(nextPersonality)
+      }
+    }
     const profileId = permissionIdFromThreadResult(rec)
     if (profileId !== '') {
       modeIdRef.current = profileId
@@ -4999,6 +5051,7 @@ function CodexPage() {
       const found = list.find((m) => m && m.id === prefs.model)
       let effort = prefs.effort
       let serviceTier = prefs.serviceTier
+      let personality = validPersonality(prefs.personality)
       if (found) {
         const supported = Array.isArray(found.supportedReasoningEfforts) ? found.supportedReasoningEfforts : []
         const ids = supported.map((e) => asRecord(e) && e.reasoningEffort).filter((v) => typeof v === 'string' && v !== '')
@@ -5008,22 +5061,27 @@ function CodexPage() {
             : (ids[0] || '')
         }
         serviceTier = effectiveServiceTier(serviceTier, found)
+        personality = effectivePersonality(personality, found)
       }
       if (effort !== prefs.effort) updateChatPrefs({ effort })
       if (serviceTier !== prefs.serviceTier) updateChatPrefs({ serviceTier })
-      return { model: prefs.model, effort, serviceTier }
+      if (personality !== prefs.personality) updateChatPrefs({ personality })
+      return { model: prefs.model, effort, serviceTier, personality }
     }
     const preferred = list.find((m) => m && m.isDefault) || list[0] || null
     if (preferred && typeof preferred.id === 'string') {
       const serviceTier = effectiveServiceTier(prefs.serviceTier, preferred)
+      const personality = effectivePersonality(prefs.personality, preferred)
       if (serviceTier !== prefs.serviceTier) updateChatPrefs({ serviceTier })
+      if (personality !== prefs.personality) updateChatPrefs({ personality })
       return {
         model: preferred.id,
         effort: typeof preferred.defaultReasoningEffort === 'string' ? preferred.defaultReasoningEffort : '',
         serviceTier,
+        personality,
       }
     }
-    return { model: '', effort: '', serviceTier: validServiceTier(prefs.serviceTier) }
+    return { model: '', effort: '', serviceTier: validServiceTier(prefs.serviceTier), personality: validPersonality(prefs.personality) }
   }, [])
 
   const defaultModeChoice = useCallback(() => {
@@ -5063,8 +5121,9 @@ function CodexPage() {
       setModels(data)
       if (data.length > 0) {
         const selected = selectedModelRef.current
+        const preferredModel = data.find((m) => m && m.isDefault) || data[0] || null
         if (selected === '') {
-          const preferred = data.find((m) => m && m.isDefault) || data[0]
+          const preferred = preferredModel
           if (preferred && typeof preferred.id === 'string') {
             selectedModelRef.current = preferred.id
             setSelectedModel(preferred.id)
@@ -5098,6 +5157,16 @@ function CodexPage() {
             selectedServiceTierRef.current = nextTier
             setSelectedServiceTier(nextTier)
             if ((chatPrefsRef.current.model === activeModelId || chatPrefsRef.current.model === '') && chatPrefsRef.current.serviceTier === previousTier) updateChatPrefs({ serviceTier: nextTier })
+          }
+          const previousPersonality = selectedPersonalityRef.current
+          const personalityBase = validPersonality(previousPersonality) || validPersonality(chatPrefsRef.current.personality)
+          const nextPersonality = effectivePersonality(personalityBase, activeModel)
+          if (nextPersonality !== previousPersonality) {
+            selectedPersonalityRef.current = nextPersonality
+            setSelectedPersonality(nextPersonality)
+            const savedModelMatches = chatPrefsRef.current.model === activeModelId
+              || (chatPrefsRef.current.model === '' && preferredModel !== null && preferredModel.id === activeModelId)
+            if (savedModelMatches && chatPrefsRef.current.personality === previousPersonality) updateChatPrefs({ personality: nextPersonality })
           }
         }
       }
@@ -5879,6 +5948,8 @@ function CodexPage() {
     setSelectedEffort(modelChoice.effort)
     selectedServiceTierRef.current = modelChoice.serviceTier
     setSelectedServiceTier(modelChoice.serviceTier)
+    selectedPersonalityRef.current = modelChoice.personality
+    setSelectedPersonality(modelChoice.personality)
     const summaryChoice = validReasoningSummary(chatPrefsRef.current.summary)
     selectedSummaryRef.current = summaryChoice
     setSelectedSummary(summaryChoice)
@@ -6135,6 +6206,7 @@ function CodexPage() {
       let model = selectedModelRef.current
       let effort = selectedEffortRef.current
       let serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
+      let personality = effectivePersonality(selectedPersonalityRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
       const summary = validReasoningSummary(selectedSummaryRef.current)
       const mode = modeIdRef.current
       const approval = approvalPolicyRef.current
@@ -6152,6 +6224,7 @@ function CodexPage() {
           ...(cwd ? { cwd } : {}),
           ...(model ? { model } : {}),
           ...(serviceTier ? { serviceTier } : {}),
+          ...(personality ? { personality } : {}),
           ...(mode ? { permissions: mode } : {}),
           ...(approval ? { approvalPolicy: approval } : {}),
         })
@@ -6205,6 +6278,7 @@ function CodexPage() {
         }
       }
       serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
+      personality = effectivePersonality(selectedPersonalityRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
       const turnParams = {
         threadId,
         input,
@@ -6212,6 +6286,7 @@ function CodexPage() {
         ...(effort ? { effort } : {}),
         ...(summary ? { summary } : {}),
         ...(serviceTier ? { serviceTier } : {}),
+        ...(personality ? { personality } : {}),
         ...(effectiveMode ? { permissions: effectiveMode } : {}),
         ...(effectiveApproval ? { approvalPolicy: effectiveApproval } : {}),
       }
@@ -6362,7 +6437,11 @@ function CodexPage() {
     const nextServiceTier = effectiveServiceTier(selectedServiceTierRef.current, found)
     selectedServiceTierRef.current = nextServiceTier
     setSelectedServiceTier(nextServiceTier)
-    updateChatPrefs({ model: id, effort: nextEffort, serviceTier: nextServiceTier })
+    const personalityBase = validPersonality(selectedPersonalityRef.current) || validPersonality(chatPrefsRef.current.personality)
+    const nextPersonality = effectivePersonality(personalityBase, found)
+    selectedPersonalityRef.current = nextPersonality
+    setSelectedPersonality(nextPersonality)
+    updateChatPrefs({ model: id, effort: nextEffort, serviceTier: nextServiceTier, personality: nextPersonality })
     setAlert((current) => current.startsWith(MODEL_UNAVAILABLE_ALERT_PREFIX) ? '' : current)
   }
 
@@ -6377,6 +6456,13 @@ function CodexPage() {
     selectedServiceTierRef.current = next
     setSelectedServiceTier(next)
     updateChatPrefs({ serviceTier: next })
+  }
+
+  const handlePersonalityChange = (id) => {
+    const next = validPersonality(id)
+    selectedPersonalityRef.current = next
+    setSelectedPersonality(next)
+    updateChatPrefs({ personality: next })
   }
 
   const handleSummaryChange = (id) => {
@@ -6853,6 +6939,7 @@ function CodexPage() {
   }, [currentModel, selectedServiceTier])
   const currentServiceTierOption = serviceTierOptions.find((o) => o.id === selectedServiceTier) || null
   const serviceTierLabel = currentServiceTierOption ? currentServiceTierOption.text : (selectedServiceTier || '默认')
+  const personalityAvailable = personalitySupported(currentModel)
 
   const selectedWorkspaceKey = workspacePathKey(workspaceCwd)
   const workspaceOptions = useMemo(() => buildWorkspaceOptions({
@@ -7813,6 +7900,18 @@ function CodexPage() {
         display: serviceTierLabel,
         side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
       })) : null,
+      h(SettingsRow, {
+        key: 'personality',
+        title: '人格',
+        description: personalityAvailable ? '控制回复的语气与风格；默认沿用服务端设置。' : '当前模型不支持人格设置。',
+      }, h(MenuPicker, {
+        value: selectedPersonality, options: personalityOptions(), onChange: handlePersonalityChange,
+        icon: h(P.IconAgentPresetOutlineRegular, { size: 14 }),
+        ariaLabel: `人格，当前：${personalityLabel(selectedPersonality)}`,
+        display: personalityLabel(selectedPersonality),
+        disabled: !personalityAvailable,
+        side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
+      })),
       activeThread
         ? h(SettingsRow, {
           key: 'cwd', title: '工作目录', description: cwdDisplay || '未设置',

@@ -106,7 +106,7 @@ test('validServiceTier: trims strings and treats other values as empty', () => {
 
 test('chat prefs: backward-compatible load, trimmed save and tolerant storage failures', () => {
   const { api: localApi, storage } = loadApi()
-  const empty = { model: '', effort: '', serviceTier: '', mode: '', summary: '' }
+  const empty = { model: '', effort: '', serviceTier: '', mode: '', summary: '', personality: '' }
   assert.deepEqual(plain(localApi.loadChatPrefs()), empty)
   localApi.saveChatPrefs({ model: ' model-a ', effort: ' high ', serviceTier: ' priority ', mode: ' :workspace ', summary: ' detailed ' })
   assert.deepEqual(JSON.parse(storage._store.get('dsh-codex-chat-prefs-v1')), {
@@ -115,14 +115,15 @@ test('chat prefs: backward-compatible load, trimmed save and tolerant storage fa
     serviceTier: 'priority',
     mode: ':workspace',
     summary: 'detailed',
+    personality: '',
   })
   assert.deepEqual(plain(localApi.loadChatPrefs()), {
-    model: 'model-a', effort: 'high', serviceTier: 'priority', mode: ':workspace', summary: 'detailed',
+    model: 'model-a', effort: 'high', serviceTier: 'priority', mode: ':workspace', summary: 'detailed', personality: '',
   })
 
   const legacy = memoryStorage({ 'dsh-codex-chat-prefs-v1': JSON.stringify({ model: 'old-model', effort: 'low', mode: ':read-only' }) })
   assert.deepEqual(plain(loadApi(legacy).api.loadChatPrefs()), {
-    model: 'old-model', effort: 'low', serviceTier: '', mode: ':read-only', summary: '',
+    model: 'old-model', effort: 'low', serviceTier: '', mode: ':read-only', summary: '', personality: '',
   })
   const broken = memoryStorage({ 'dsh-codex-chat-prefs-v1': '{broken' })
   assert.deepEqual(plain(loadApi(broken).api.loadChatPrefs()), empty)
