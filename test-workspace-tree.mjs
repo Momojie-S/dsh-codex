@@ -1,0 +1,131 @@
+// Client bundle forbids import/export, so test its top-level workspace tree helpers from source text.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('./src/client/index.js', import.meta.url), 'utf8')
+const start = source.indexOf('function workspaceParentKey(')
+const end = source.indexOf('function workspaceMenuOptionLabel(', start)
+assert.ok(start >= 0 && end > start, 'workspace tree helper block must exist in client source')
+const snippet = source.slice(start, end) + `
+globalThis.__workspaceTreeApi = { workspaceParentKey, workspaceTreeItems }
+`
+const context = {}
+vm.runInNewContext(snippet, context, { filename: 'client-workspace-tree-helpers.js' })
+const api = context.__workspaceTreeApi
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+test('workspaceParentKey: handles drives, POSIX roots and UNC share roots without inventing parents', () => {
+  assert.equal(api.workspaceParentKey(''), '')
+  assert.equal(api.workspaceParentKey(null), '')
+  assert.equal(api.workspaceParentKey(42), '')
+  assert.equal(api.workspaceParentKey('project-a'), '')
+  assert.equal(api.workspaceParentKey('/'), '')
+  assert.equal(api.workspaceParentKey('C:/'), '')
+  assert.equal(api.workspaceParentKey('C:/work'), 'C:/')
+  assert.equal(api.workspaceParentKey('C:/work/app'), 'C:/work')
+  assert.equal(api.workspaceParentKey('/home'), '/')
+  assert.equal(api.workspaceParentKey('/home/me'), '/home')
+  assert.equal(api.workspaceParentKey('//server/share'), '')
+  assert.equal(api.workspaceParentKey('//server/share/dir'), '//server/share')
+  assert.equal(api.workspaceParentKey('//server/share/dir/sub'), '//server/share/dir')
+})
+
+test('workspaceTreeItems: nests by ancestor options and returns parents before children without mutating input', () => {
+  const options = [
+    { id: 'D:/workspace/project-a/packages/app', cwd: 'D:/workspace/project-a/packages/app', label: 'app' },
+    { id: 'D:/workspace', cwd: 'D:/workspace', label: 'workspace' },
+    { id: 'D:/workspace/project-a', cwd: 'D:/workspace/project-a', label: 'project-a' },
+    { id: 'D:/workspace/project-b', cwd: 'D:/workspace/project-b', label: 'project-b' },
+    { id: 'D:/workspace/project-a/packages/app/sub', cwd: 'D:/workspace/project-a/packages/app/sub', label: 'sub' },
+    { id: 'D:/workspace/project-ab', cwd: 'D:/workspace/project-ab', label: 'project-ab' },
+    { id: 'D:/workspace/project-a/packages/app-alt', cwd: 'D:/workspace/project-a/packages/app-alt', label: 'app-alt' },
+  ]
+  const snapshot = JSON.stringify(options)
+  const result = plain(api.workspaceTreeItems(options))
+  assert.deepEqual(result.map((item) => item.id), [
+    'D:/workspace',
+    'D:/workspace/project-a',
+    'D:/workspace/project-a/packages/app',
+    'D:/workspace/project-a/packages/app/sub',
+    'D:/workspace/project-a/packages/app-alt',
+    'D:/workspace/project-b',
+    'D:/workspace/project-ab',
+  ])
+  assert.deepEqual(result.map((item) => item.depth), [0, 1, 2, 3, 2, 1, 1])
+  assert.deepEqual(result.map((item) => item.parentId), [
+    '',
+    'D:/workspace',
+    'D:/workspace/project-a',
+    'D:/workspace/project-a/packages/app',
+    'D:/workspace/project-a',
+    'D:/workspace',
+    'D:/workspace',
+  ])
+  assert.deepEqual(result.map((item) => item.label), ['workspace', 'project-a', 'app', 'sub', 'app-alt', 'project-b', 'project-ab'])
+  assert.equal(JSON.stringify(options), snapshot)
+})
+
+test('workspaceTreeItems: skips missing ancestors, stays case-sensitive and treats drive-relative keys as roots', () => {
+  assert.deepEqual(plain(api.workspaceTreeItems([
+    { id: 'D:/a/b/c', label: 'c' },
+    { id: 'D:/a/b/c/d', label: 'd' },
+    { id: 'D:/a', label: 'a' },
+  ])).map((item) => [item.id, item.depth, item.parentId]), [
+    ['D:/a', 0, ''],
+    ['D:/a/b/c', 1, 'D:/a'],
+    ['D:/a/b/c/d', 2, 'D:/a/b/c'],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems([
+    { id: 'D:/Work/app', label: 'app' },
+    { id: 'D:/work/app', label: 'lowercase-app' },
+    { id: 'D:/Work', label: 'Work' },
+  ])).map((item) => [item.id, item.depth, item.parentId]), [
+    ['D:/work/app', 0, ''],
+    ['D:/Work', 0, ''],
+    ['D:/Work/app', 1, 'D:/Work'],
+  ])
+  assert.equal(api.workspaceParentKey('C:work'), '')
+  assert.equal(api.workspaceParentKey('C:work/app'), 'C:work')
+})
+
+test('workspaceTreeItems: keeps unrelated prefixes flat, supports roots and ignores invalid or duplicate entries', () => {
+  const flat = [
+    { id: 'D:/workspace/app', label: 'app' },
+    { id: 'D:/workspace/app-old', label: 'app-old' },
+    { id: 'D:/elsewhere', label: 'elsewhere' },
+  ]
+  assert.deepEqual(plain(api.workspaceTreeItems(flat)).map((item) => [item.id, item.depth, item.parentId]), [
+    ['D:/workspace/app', 0, ''],
+    ['D:/workspace/app-old', 0, ''],
+    ['D:/elsewhere', 0, ''],
+  ])
+  const rooted = [
+    { id: '/home/me', label: 'me' },
+    { id: '/', label: 'root' },
+    { id: '/home', label: 'home' },
+    { id: 'C:/work', label: 'work' },
+    { id: 'C:/', label: 'drive' },
+    { id: '//server/share/dir', label: 'dir' },
+    { id: '//server/share', label: 'share' },
+  ]
+  assert.deepEqual(plain(api.workspaceTreeItems(rooted)).map((item) => [item.id, item.depth, item.parentId]), [
+    ['/', 0, ''],
+    ['/home', 1, '/'],
+    ['/home/me', 2, '/home'],
+    ['C:/', 0, ''],
+    ['C:/work', 1, 'C:/'],
+    ['//server/share', 0, ''],
+    ['//server/share/dir', 1, '//server/share'],
+  ])
+  assert.deepEqual(plain(api.workspaceTreeItems([
+    null,
+    { id: '', label: 'empty' },
+    { id: 'C:/work', label: 'first' },
+    { id: 'C:/work', label: 'duplicate' },
+    { id: 42, label: 'number' },
+  ])), [{ id: 'C:/work', label: 'first', depth: 0, parentId: '' }])
+  assert.deepEqual(plain(api.workspaceTreeItems(null)), [])
+  assert.deepEqual(plain(api.workspaceTreeItems(undefined)), [])
+})

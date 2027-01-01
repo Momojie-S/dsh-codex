@@ -88,6 +88,10 @@ const CSS = `
 .cdx-workspace-picker .cdx-picker-label { flex:1; min-width:0; max-width:100%; text-align:left; }
 .cdx-workspace-picker .cdx-picker-chevron { margin-left:auto; }
 .cdx-menu-list.cdx-workspace-menu { max-width:min(320px, calc(100vw - 16px)); }
+.cdx-workspace-menu-label { display:flex; align-items:center; gap:6px; width:100%; min-width:0; }
+.cdx-workspace-menu-indent { flex:none; height:1px; }
+.cdx-workspace-menu-icon { flex:none; display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px; color:var(--dsw-alias-menu-icon,var(--dsw-alias-label-tertiary,#81858c)); }
+.cdx-workspace-menu-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-width:28px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
 .cdx-icon-btn.cdx-icon-btn { width:30px; height:30px; min-width:30px; padding:0; background:transparent; border:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
@@ -2092,6 +2096,65 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], 
       isDefault: defaultKey !== '' && defaultKey === item.id,
     }
   })
+}
+
+// 只接收经 workspacePathKey 归一化的正斜杠工作区键，不在本函数内二次归一化。
+function workspaceParentKey(key) {
+  const value = typeof key === 'string' ? key : ''
+  if (value === '' || value === '/' || /^[A-Za-z]:\/$/.test(value)) return ''
+  if (value.startsWith('//')) {
+    const parts = value.slice(2).split('/')
+    return parts.length > 2 ? `//${parts.slice(0, -1).join('/')}` : ''
+  }
+  const index = value.lastIndexOf('/')
+  if (index < 0) return ''
+  if (index === 2 && /^[A-Za-z]:\//.test(value)) return value.slice(0, 3)
+  const parent = value.slice(0, index)
+  return parent === '' ? '/' : parent
+}
+
+function workspaceTreeItems(options) {
+  const list = []
+  const byId = new Map()
+  for (const option of Array.isArray(options) ? options : []) {
+    if (!option || typeof option !== 'object' || typeof option.id !== 'string' || option.id === '' || byId.has(option.id)) continue
+    byId.set(option.id, option)
+    list.push(option)
+  }
+  const parentById = new Map()
+  for (const option of list) {
+    let parent = workspaceParentKey(option.id)
+    const visited = new Set()
+    while (parent !== '' && !visited.has(parent)) {
+      visited.add(parent)
+      if (byId.has(parent)) {
+        parentById.set(option.id, parent)
+        break
+      }
+      parent = workspaceParentKey(parent)
+    }
+  }
+  const children = new Map()
+  for (const option of list) {
+    const parent = parentById.get(option.id) || ''
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(option)
+  }
+  const result = []
+  const append = (option, depth) => {
+    result.push({ ...option, depth, parentId: parentById.get(option.id) || '' })
+    for (const child of children.get(option.id) || []) append(child, depth + 1)
+  }
+  for (const option of children.get('') || []) append(option, 0)
+  return result
+}
+
+function workspaceMenuOptionLabel(text, depth, icon) {
+  const safeDepth = Number.isFinite(depth) && depth > 0 ? Math.floor(depth) : 0
+  return h('span', { className: 'cdx-workspace-menu-label' },
+    h('span', { className: 'cdx-workspace-menu-indent', 'aria-hidden': 'true', style: { width: `${safeDepth * 12}px` } }),
+    h('span', { className: 'cdx-workspace-menu-icon', 'aria-hidden': 'true' }, icon),
+    h('span', { className: 'cdx-workspace-menu-text' }, text))
 }
 
 function normalizeWorkspaceFilterText(value) {
@@ -7548,11 +7611,13 @@ function CodexPage() {
     {
       id: WORKSPACE_ALL_OPTION_ID,
       text: '全部工作区',
-      label: '全部工作区',
+      label: workspaceMenuOptionLabel('全部工作区', 0, h(P.IconWorkspaceTreeOutlineRegular, { size: 15 })),
       description: '显示所有工作区的会话；新对话使用默认工作区（未设置时用默认工作目录）',
-      icon: h(P.IconWorkspaceTreeOutlineRegular, { size: 15 }),
     },
-    ...workspaceOptions.map((option) => ({ ...option, icon: h(P.IconFolderCloseRegular, { size: 15 }) })),
+    ...workspaceTreeItems(workspaceOptions).map((option) => ({
+      ...option,
+      label: workspaceMenuOptionLabel(option.label, option.depth, h(P.IconFolderCloseRegular, { size: 15 })),
+    })),
   ], [workspaceOptions])
   const workspacePickerValue = workspaceMenuValue(selectedWorkspaceKey)
   const applyWorkspaceRegistry = (next) => {
