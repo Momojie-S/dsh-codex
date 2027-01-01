@@ -942,6 +942,17 @@ function catalogRefreshNotice(status) {
   return null
 }
 
+function catalogMenuSummaryText(status, count) {
+  const parsed = Number(count)
+  const modelCount = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0
+  const phase = status && typeof status === 'object' ? status.phase : ''
+  if (phase === 'loading') return '正在刷新模型目录…'
+  if (phase === 'error') {
+    return modelCount > 0 ? `模型目录刷新失败，保留上次 ${modelCount} 个模型` : '模型目录刷新失败，暂无可用模型'
+  }
+  return modelCount > 0 ? `共 ${modelCount} 个模型` : '模型目录为空'
+}
+
 function normalizeLocalMarkdownPath(value) {
   let candidate = typeof value === 'string' ? value.trim() : ''
   if (candidate === '') return null
@@ -1399,7 +1410,7 @@ function permissionIdFromThreadResult(result) {
 
 // ---------------------------------------------------------------- official-menu picker
 
-function MenuPicker({ value, options, onChange, ariaLabel, icon, display, className, disabled, side, align, listClassName, triggerClassName }) {
+function MenuPicker({ value, options, onChange, ariaLabel, icon, display, className, disabled, side, align, listClassName, triggerClassName, footer }) {
   const [open, setOpen] = useState(false)
   const list = Array.isArray(options) ? options : []
   const current = list.find((o) => o.id === value) || null
@@ -1439,6 +1450,7 @@ function MenuPicker({ value, options, onChange, ariaLabel, icon, display, classN
     maxVisibleRows: 10,
     className: `cdx-picker${className ? ' ' + className : ''}`,
     listClassName: `cdx-menu-list${listClassName ? ' ' + listClassName : ''}`,
+    ...(Array.isArray(footer) && footer.length > 0 ? { footer } : {}),
   })
 }
 
@@ -4824,6 +4836,11 @@ function CodexPage() {
   const sidebarWidth = clampSidebarWidth(sidebarPreferredWidth, layoutWidth)
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
   const catalogNotice = catalogRefreshNotice(catalogStatus)
+  const modelCatalogFooter = [{
+    type: 'label',
+    id: 'model-catalog-summary',
+    text: catalogMenuSummaryText(catalogStatus, Array.isArray(models) ? models.length : 0),
+  }]
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
   const threadModelLabel = (() => {
     const found = (Array.isArray(models) ? models : []).find((m) => m && m.id === displayModel)
@@ -5287,6 +5304,7 @@ function CodexPage() {
                   ariaLabel: `模型，当前：${threadModelLabel}`,
                   display: threadModelLabel || '模型',
                   triggerClassName: 'cdx-model-trigger',
+                  footer: modelCatalogFooter,
                 }) : null,
                 effortOptions.length > 0 ? h(MenuPicker, {
                   value: selectedEffort,
