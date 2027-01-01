@@ -570,11 +570,33 @@ function createRpcConnectionId() {
 
 const RPC_CONNECTION_ID = createRpcConnectionId()
 
+const THREAD_DEVELOPER_INSTRUCTIONS = [
+  '## Local files and images in this UI',
+  'This UI renders Markdown in assistant replies, reasoning summaries, and plan items.',
+  '- To link a local file, use a Markdown link with an absolute host path (for example `/abs/path/file.txt` or `C:/work/file.txt`). If the target path contains spaces, wrap the target in angle brackets. Do not use a `file://` URL or a hand-built `/api/file` URL.',
+  '- To show a local image inline, use Markdown image syntax with an absolute host path or a path relative to the conversation working directory. Prefer `.png`, `.jpg`, `.jpeg`, `.gif`, or `.webp` files and give meaningful alt text.',
+  '- Use these forms only for files relevant to the task or requested by the user.',
+  '## Steering while a turn runs',
+  'While a turn is running, the user can send additional text through the normal composer. Treat that text as steering instructions for the current task.',
+].join('\n')
+
+function withThreadDeveloperInstructions(method, params) {
+  if (method !== 'thread/start' && method !== 'thread/resume' && method !== 'thread/fork') return params
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  const existing = params.developerInstructions
+  if (existing !== undefined && existing !== null && typeof existing !== 'string') return params
+  const parts = []
+  if (typeof existing === 'string' && existing.trim() !== '') parts.push(existing.trim())
+  parts.push(THREAD_DEVELOPER_INSTRUCTIONS)
+  return { ...params, developerInstructions: parts.join('\n\n') }
+}
+
 async function rpc(method, params, audit) {
+  const requestParams = withThreadDeveloperInstructions(method, params)
   const response = await fetch(`${API}/rpc`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method, params: params || {}, ...(audit ? { audit } : {}) }),
+    body: JSON.stringify({ method, params: requestParams || {}, ...(audit ? { audit } : {}) }),
   })
   let body = null
   try { body = await response.json() } catch { /* 非 JSON 响应 */ }
