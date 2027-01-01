@@ -101,6 +101,7 @@ const CSS = `
 .cdx-thread:focus-within .cdx-thread-pinbtn { opacity:1; pointer-events:auto; }
 .cdx-thread-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-search-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); }
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-meta > .cdx-thread-activity { display:inline-flex; align-items:center; gap:4px; flex:none; overflow:visible; text-overflow:clip; white-space:nowrap; color:var(--dsw-alias-state-success-primary,#15803d); }
@@ -705,6 +706,24 @@ function saveChatPrefs(prefs) {
       summary: validReasoningSummary(prefs.summary),
     }))
   } catch { /* 浏览器禁用存储时只保留当前页面状态 */ }
+}
+
+function normalizeSearchSnippet(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+function searchResultMatches(result) {
+  const rec = result !== null && typeof result === 'object' && !Array.isArray(result) ? result : null
+  const data = rec && Array.isArray(rec.data) ? rec.data : []
+  const matches = []
+  for (const item of data) {
+    const entry = item !== null && typeof item === 'object' && !Array.isArray(item) ? item : null
+    const thread = entry && entry.thread !== null && typeof entry.thread === 'object' && !Array.isArray(entry.thread) ? entry.thread : null
+    if (!thread || typeof thread.id !== 'string' || thread.id.trim() === '') continue
+    matches.push({ thread, snippet: normalizeSearchSnippet(entry.snippet) })
+  }
+  return matches
 }
 
 function isToolActivityItem(item) {
@@ -2940,6 +2959,7 @@ function CodexPage() {
   const collabModeRef = useRef('default')
   const [search, setSearch] = useState('')
   const [serverSearchResults, setServerSearchResults] = useState([])
+  const [serverSearchSnippets, setServerSearchSnippets] = useState(() => new Map())
   const [serverSearchQuery, setServerSearchQuery] = useState('')
   const [serverSearchLoading, setServerSearchLoading] = useState(false)
   const [serverSearchError, setServerSearchError] = useState('')
@@ -3276,6 +3296,7 @@ function CodexPage() {
     const query = searchQuery
     if (query === '') {
       setServerSearchResults([])
+      setServerSearchSnippets(new Map())
       setServerSearchQuery('')
       setServerSearchLoading(false)
       setServerSearchError('')
@@ -3285,15 +3306,33 @@ function CodexPage() {
     setServerSearchError('')
     const timer = setTimeout(async () => {
       try {
-        const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', searchTerm: query })
+        const [titleResult, contentResult] = await Promise.all([
+          rpc('thread/list', { limit: 100, sortKey: 'updated_at', searchTerm: query }),
+          rpc('thread/search', { limit: 100, sortKey: 'updated_at', searchTerm: query }),
+        ])
         if (epoch !== searchEpochRef.current) return
-        const data = Array.isArray(result && result.data) ? result.data : []
+        const data = Array.isArray(titleResult && titleResult.data) ? titleResult.data : []
         const removed = removedThreadIdsRef.current
-        setServerSearchResults(data.map(threadSummary).filter((t) => t.id && !removed.has(t.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        const byId = new Map()
+        for (const thread of data.map(threadSummary)) {
+          if (!thread.id || removed.has(thread.id)) continue
+          byId.set(thread.id, thread)
+        }
+        const snippets = new Map()
+        for (const match of searchResultMatches(contentResult)) {
+          const summary = threadSummary(match.thread)
+          if (!summary.id || removed.has(summary.id)) continue
+          const previous = byId.get(summary.id)
+          if (!previous || (summary.updatedAt || 0) > (previous.updatedAt || 0)) byId.set(summary.id, summary)
+          if (match.snippet !== '') snippets.set(summary.id, match.snippet)
+        }
+        setServerSearchResults([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+        setServerSearchSnippets(snippets)
         setServerSearchQuery(query)
       } catch (error) {
         if (epoch !== searchEpochRef.current) return
         setServerSearchResults([])
+        setServerSearchSnippets(new Map())
         setServerSearchQuery(query)
         setServerSearchError(error instanceof Error ? error.message : String(error))
       } finally {
@@ -5246,10 +5285,10 @@ function CodexPage() {
             className: 'cdx-search',
             ref: searchInputRef,
             icon: h(P.IconSearchOutlineRegular, { size: 16 }),
-            placeholder: '搜索对话',
+            placeholder: '搜索对话与消息',
             value: search,
             onChange: (event) => setSearch(event.target.value),
-            'aria-label': '搜索对话',
+            'aria-label': '搜索对话与消息',
           }),
           search !== '' ? h(P.Button, {
             variant: 'ghost', size: 'sm', className: 'cdx-search-clear',
@@ -5280,6 +5319,9 @@ function CodexPage() {
             const pinned = pinnedSet.has(thread.id)
             const liveStatus = liveThreadStatusesRef.current.get(thread.id)
             const running = resolveThreadRunning(thread, liveStatus, submittingThreadIdsRef.current.has(thread.id))
+            const snippet = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError === ''
+              ? (serverSearchSnippets.get(thread.id) || '')
+              : ''
             return h('div', {
               key: thread.id,
               className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}${pinned ? ' pinned' : ''}${running ? ' running' : ''}`,
@@ -5293,6 +5335,7 @@ function CodexPage() {
               },
                 h('span', { className: 'cdx-thread-main' },
                   h('span', { className: 'cdx-thread-title' }, threadTitle(thread)),
+                  snippet !== '' ? h('span', { className: 'cdx-search-snippet', title: snippet }, snippet) : null,
                   h('span', { className: 'cdx-thread-meta' },
                     pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
                     thread.model ? h('span', null, thread.model) : null,

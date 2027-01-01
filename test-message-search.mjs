@@ -1,0 +1,58 @@
+// Client bundle forbids import/export, so test its top-level message-search helpers from source text.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('./src/client/index.js', import.meta.url), 'utf8')
+const start = source.indexOf('function normalizeSearchSnippet(')
+const end = source.indexOf('function isToolActivityItem(', start)
+assert.ok(start >= 0 && end > start, 'message-search helper block must exist in client source')
+const snippet = source.slice(start, end) + `
+globalThis.__searchApi = {
+  normalizeSearchSnippet,
+  searchResultMatches,
+}
+`
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+function loadApi() {
+  const context = {}
+  vm.runInNewContext(snippet, context, { filename: 'client-message-search-helpers.js' })
+  return context.__searchApi
+}
+
+const api = loadApi()
+
+test('normalizeSearchSnippet: collapses whitespace and rejects non-string values', () => {
+  assert.equal(api.normalizeSearchSnippet('  first line\n\tsecond   line  '), 'first line second line')
+  assert.equal(api.normalizeSearchSnippet('  '), '')
+  assert.equal(api.normalizeSearchSnippet(''), '')
+  for (const value of [null, undefined, 42, true, {}, ['snippet']]) {
+    assert.equal(api.normalizeSearchSnippet(value), '')
+  }
+})
+
+test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {
+  assert.deepEqual(plain(api.searchResultMatches(null)), [])
+  assert.deepEqual(plain(api.searchResultMatches([])), [])
+  assert.deepEqual(plain(api.searchResultMatches({ data: 'not-an-array' })), [])
+  assert.deepEqual(plain(api.searchResultMatches({ data: [null, [], 'text', 7, {}, { thread: null }, { thread: [] }, { thread: { id: '' } }, { thread: { id: '   ' } }, { thread: { id: 42 } }] })), [])
+})
+
+test('searchResultMatches: preserves raw threads, normalizes snippets and keeps response order', () => {
+  const firstThread = { id: 'thread-1', name: 'Alpha', preview: 'preview one', updatedAt: 200, extra: 'kept' }
+  const secondThread = { id: 'thread-2', preview: 'preview two' }
+  const matches = api.searchResultMatches({
+    data: [
+      { thread: firstThread, snippet: '  first\n snippet   here ' },
+      { thread: secondThread },
+    ],
+  })
+  assert.equal(matches.length, 2)
+  assert.equal(matches[0].thread, firstThread)
+  assert.equal(matches[1].thread, secondThread)
+  assert.equal(matches[0].snippet, 'first snippet here')
+  assert.equal(matches[1].snippet, '')
+  assert.deepEqual(plain(matches.map((match) => match.thread.id)), ['thread-1', 'thread-2'])
+})
