@@ -213,6 +213,14 @@ const CSS = `
 .cdx-msg-action.cdx-msg-action { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-turn-note { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-thinking { display:flex; align-items:center; gap:6px; width:fit-content; max-width:100%; min-width:0; margin:8px 0; font-size:12px; line-height:18px; white-space:nowrap; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-thinking-text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.cdx-thinking-dots { display:inline-flex; align-items:center; flex:none; gap:3px; }
+.cdx-thinking.waiting .cdx-thinking-dots { display:none; }
+.cdx-thinking-dots > span { width:4px; height:4px; border-radius:50%; background:currentColor; animation:cdx-thinking-pulse 1.2s infinite ease-in-out; }
+.cdx-thinking-dots > span:nth-child(2) { animation-delay:.15s; }
+.cdx-thinking-dots > span:nth-child(3) { animation-delay:.3s; }
+@keyframes cdx-thinking-pulse { 0%, 70%, 100% { opacity:.25; } 35% { opacity:1; } }
 .cdx-terminal-wrap { margin-top:8px; min-width:0; }
 .cdx-terminal { max-width:100%; }
 .cdx-tool-card { border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:14px; padding:3px 10px; margin-top:8px; font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary,#0f1115); box-shadow:0 1px 2px rgba(0,0,0,.02); min-width:0; }
@@ -425,6 +433,7 @@ const CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .cdx-thread-spinner { animation:none; }
+  .cdx-thinking-dots > span { animation:none; opacity:.7; }
 }
 `
 
@@ -1486,6 +1495,54 @@ function resolveThreadRunning(thread, liveStatus, submitting) {
 function applyThreadLiveStatus(summary, liveStatus) {
   if (!summary || typeof summary !== 'object') return summary
   return liveStatus === undefined ? summary : { ...summary, status: liveStatus }
+}
+
+function pendingRequestThreadId(request) {
+  if (!request || typeof request !== 'object') return ''
+  const params = request.params
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return ''
+  if (typeof params.threadId === 'string' && params.threadId !== '') return params.threadId
+  if (typeof params.conversationId === 'string' && params.conversationId !== '') return params.conversationId
+  return ''
+}
+
+function pendingRequestKind(request) {
+  if (!request || typeof request !== 'object') return ''
+  const method = typeof request.method === 'string' ? request.method : ''
+  if (method === 'item/tool/requestUserInput') return 'input'
+  if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'item/permissions/requestApproval') return 'approval'
+  return 'request'
+}
+
+function waitingRequestKind(pending, threadId) {
+  if (!Array.isArray(pending) || typeof threadId !== 'string' || threadId === '') return ''
+  let approval = false
+  let request = false
+  for (const item of pending) {
+    if (pendingRequestThreadId(item) !== threadId) continue
+    const kind = pendingRequestKind(item)
+    if (kind === 'input') return 'input'
+    if (kind === 'approval') approval = true
+    else if (kind === 'request') request = true
+  }
+  if (approval) return 'approval'
+  return request ? 'request' : ''
+}
+
+function thinkingIndicatorText(kind) {
+  if (kind === 'input') return '等待你的回答'
+  if (kind === 'approval') return '等待你的审批'
+  if (kind === 'request') return '等待你处理请求'
+  return 'Codex 正在思考…'
+}
+
+function threadBusyState(thread, trackedTurnId, submitting) {
+  if (!thread || typeof thread !== 'object') return false
+  if (submitting === true) return true
+  if (typeof trackedTurnId === 'string' && trackedTurnId !== '') return true
+  const turns = Array.isArray(thread.turns) ? thread.turns : []
+  const last = turns.length > 0 ? turns[turns.length - 1] : null
+  return Boolean(last && typeof last === 'object' && last.status === 'inProgress')
 }
 
 function normalizeThread(raw) {
@@ -3193,7 +3250,7 @@ function CodexPage() {
   const [, setTurnModelsVersion] = useState(0)
   const liveThreadStatusesRef = useRef(new Map())
   const submittingThreadIdsRef = useRef(new Set())
-  const [, setThreadActivityVersion] = useState(0)
+  const [threadActivityVersion, setThreadActivityVersion] = useState(0)
   const initialUsageRef = useRef(null)
   if (initialUsageRef.current === null) {
     initialUsageRef.current = loadStoredUsageLimit() || { accountId: null, warning: null }
@@ -5141,7 +5198,7 @@ function CodexPage() {
     } else {
       lastScrollTopRef.current = scrollTop
     }
-  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed])
+  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed, threadActivityVersion])
 
   // Markdown 内图片异步加载/失败会改变消息高度；仅在跟随底部时重新贴底，向上阅读时不抢位置。
   useEffect(() => {
@@ -5450,11 +5507,9 @@ function CodexPage() {
       const isLastTurn = turn === turns[turns.length - 1]
       const running = turn.status === 'inProgress'
       const finalAgent = !running && thread.ephemeral !== true ? finalAgentMessageOfTurn(turn) : null
-      let visibleItemCount = 0
       for (let i = 0; i < items.length; i++) {
         const item = items[i]
         if (hideToolActivity && isToolActivityItem(item)) continue
-        visibleItemCount += 1
         const streaming = running && isLastTurn && i === items.length - 1
         const actions = finalAgent && item === finalAgent ? renderResponseActions(thread, turn, finalAgent) : null
         const timeMs = itemMessageTimeMs(thread.id, turn.id, item, messageTimesRef.current)
@@ -5471,10 +5526,6 @@ function CodexPage() {
       if (turn.error && typeof turn.error.message === 'string' && turn.error.message !== '') {
         nodes.push(h('div', { className: 'cdx-msg-error', key: `${turn.id}-err` }, turn.error.message))
       }
-      if (running && visibleItemCount === 0) {
-        nodes.push(h('div', { className: 'cdx-turn-note', key: `${turn.id}-wait` },
-          h(P.StateDot, { state: 'ongoing', size: 14 }), 'Codex 正在思考…'))
-      }
       if (Array.isArray(turn.plan) && turn.plan.length > 0) {
         nodes.push(h('div', { className: 'cdx-plan-card', key: `${turn.id}-plan` },
           h('div', { className: 'cdx-plan-title' }, h(P.IconPlanOutlineRegular, { size: 14 }), '计划'),
@@ -5488,6 +5539,20 @@ function CodexPage() {
           })))
       }
     }
+    const busy = threadBusyState(thread, activeTurnIdsRef.current.get(thread.id) || '', submittingThreadIdsRef.current.has(thread.id))
+    if (busy) {
+      const waitingKind = waitingRequestKind(pending, thread.id)
+      const thinkingText = thinkingIndicatorText(waitingKind)
+      nodes.push(h('div', {
+        className: `cdx-thinking${waitingKind === '' ? '' : ' waiting'}`,
+        key: 'cdx-thinking',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+      },
+        h('span', { className: 'cdx-thinking-text', title: thinkingText }, thinkingText),
+        h('span', { className: 'cdx-thinking-dots', 'aria-hidden': 'true' }, [0, 1, 2].map((index) => h('span', { key: index })))))
+    }
     return nodes
   }
 
@@ -5499,11 +5564,7 @@ function CodexPage() {
   const pendingThreadCounts = useMemo(() => {
     const counts = new Map()
     for (const request of pending) {
-      const params = asRecord(request && request.params)
-      if (!params) continue
-      const id = typeof params.threadId === 'string' && params.threadId !== ''
-        ? params.threadId
-        : (typeof params.conversationId === 'string' && params.conversationId !== '' ? params.conversationId : '')
+      const id = pendingRequestThreadId(request)
       if (id === '') continue
       counts.set(id, (counts.get(id) || 0) + 1)
     }
