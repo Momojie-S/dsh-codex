@@ -819,6 +819,14 @@ function saveStoredIdList(key, ids) {
   } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
 }
 
+function toggleStoredId(ids, id, limit = 200) {
+  const list = Array.from(new Set((Array.isArray(ids) ? ids : []).filter((value) => typeof value === 'string' && value !== '')))
+  const max = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 200
+  if (typeof id !== 'string' || id === '') return list
+  if (list.includes(id)) return list.filter((value) => value !== id)
+  return [...list, id].slice(-max)
+}
+
 function pinnedThreadLookupBatches(pinnedIds, loadedIds, attemptedIds = [], batchSize = 100) {
   const loaded = new Set((Array.isArray(loadedIds) ? loadedIds : []).filter((id) => typeof id === 'string' && id !== ''))
   const attempted = new Set((Array.isArray(attemptedIds) ? attemptedIds : []).filter((id) => typeof id === 'string' && id !== ''))
@@ -7230,12 +7238,12 @@ function CodexPage() {
   // thread actions
   const togglePinned = (id) => {
     if (typeof id !== 'string' || id === '') return
-    setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-200)))
+    setPinnedIds((prev) => toggleStoredId(prev, id))
   }
 
   const toggleToolActivity = (id) => {
     if (typeof id !== 'string' || id === '') return
-    setHiddenToolActivityIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-200)))
+    setHiddenToolActivityIds((prev) => toggleStoredId(prev, id))
   }
 
   const removeActiveThreadLocally = (id) => {
@@ -8040,6 +8048,8 @@ function CodexPage() {
   const settingsButtonTitle = `对话设置（权限：${settingsPermissionLabel}${planAvailable && collabMode === 'plan' ? '；计划模式已开启' : ''}）`
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
   const hiddenToolActivitySet = useMemo(() => new Set(hiddenToolActivityIds), [hiddenToolActivityIds])
+  const activeThreadId = activeThread && typeof activeThread.id === 'string' ? activeThread.id : ''
+  const activeThreadHideToolActivity = activeThreadId !== '' && hiddenToolActivitySet.has(activeThreadId)
   const pendingThreadCounts = useMemo(() => {
     const counts = new Map()
     for (const request of pending) {
@@ -8484,9 +8494,9 @@ function CodexPage() {
             selectedId && activeThread ? h(ThreadActionsMenu, {
               busy: threadActionBusy,
               pinned: pinnedSet.has(selectedId),
-              hideToolActivity: hiddenToolActivitySet.has(selectedId),
+              hideToolActivity: activeThreadHideToolActivity,
               onTogglePin: () => togglePinned(selectedIdRef.current),
-              onToggleToolActivity: () => toggleToolActivity(selectedIdRef.current),
+              onToggleToolActivity: () => toggleToolActivity(activeThreadId),
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
               onCompact: () => { void compactThread() },
@@ -8756,6 +8766,19 @@ function CodexPage() {
         disabled: !personalityAvailable,
         side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
       })),
+      selectedId && activeThread ? h(SettingsRow, {
+        key: 'toolActivity',
+        title: '工具活动',
+        description: activeThreadHideToolActivity
+          ? '当前对话已隐藏工具活动；工具仍会运行，只影响本页显示。'
+          : '显示命令执行、文件更改与工具调用卡片；隐藏后工具仍会运行。',
+      }, h(P.Switch, {
+        checked: !activeThreadHideToolActivity,
+        label: '显示工具活动',
+        className: 'cdx-settings-tool-activity',
+        title: activeThreadHideToolActivity ? '当前对话已隐藏工具活动，点击显示' : '隐藏当前对话中的工具活动',
+        onChange: (next) => { if (next === activeThreadHideToolActivity) toggleToolActivity(activeThreadId) },
+      })) : null,
       activeThread
         ? h(SettingsRow, {
           key: 'cwd', title: '工作目录', description: cwdDisplay || '未设置',
