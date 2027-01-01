@@ -402,6 +402,7 @@ const CSS = `
 .cdx-wm-filter-input input { font-size:13px; }
 .cdx-wm-filter-clear.cdx-wm-filter-clear { flex:none; width:30px; min-width:30px; height:30px; min-height:30px; padding:0; border-radius:9px; }
 .cdx-wm-order-lock-hint { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.cdx-wm-tree-bulk.cdx-wm-tree-bulk { flex:none; height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; white-space:nowrap; }
 .cdx-wm-tree-toggle { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:30px; padding:0; border:none; border-radius:6px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
 .cdx-wm-tree-toggle:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-wm-tree-toggle:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:-2px; }
@@ -496,6 +497,7 @@ const CSS = `
   .cdx-wm-filter-input { height:40px; }
   .cdx-wm-add-input input, .cdx-wm-rename-input input, .cdx-wm-filter-input input { font-size:16px; }
   .cdx-wm-filter-clear.cdx-wm-filter-clear { width:40px; min-width:40px; height:40px; min-height:40px; }
+  .cdx-wm-tree-bulk.cdx-wm-tree-bulk { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-wm-browse-btn.cdx-wm-browse-btn, .cdx-dir-picker-btn.cdx-dir-picker-btn { width:40px; min-width:40px; height:40px; min-height:40px; }
   .cdx-wm-add-btn.cdx-wm-add-btn { flex:1 1 auto; height:40px; min-height:40px; font-size:14px; }
   .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
@@ -2284,6 +2286,10 @@ function workspaceExpandForIds(collapsedIds, options, ids) {
     }
   }
   return Array.from(collapsed)
+}
+
+function workspaceCollapsibleIds(options) {
+  return workspaceTreeItems(options, []).filter((item) => item.hasChildren).map((item) => item.id)
 }
 
 function workspaceMenuOptionLabel(text, depth, icon) {
@@ -4537,10 +4543,12 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
   const filterActive = activeFilter.trim() !== ''
   const visibleOptions = filterActive ? filterWorkspaceOptions(options, activeFilter) : options
   const allTreeRows = workspaceTreeItems(options, [])
+  const collapsibleIds = workspaceCollapsibleIds(options)
   const rows = filterActive
     ? visibleOptions.map((option) => ({ ...option, depth: 0, parentId: '', hasChildren: false, expanded: true }))
     : workspaceTreeItems(options, collapsedIds)
   const treeVisible = !filterActive && allTreeRows.some((item) => item.depth > 0)
+  const allCollapsed = collapsibleIds.length > 0 && collapsibleIds.every((id) => collapsedIds.includes(id))
   const optionSignature = options.map((option) => option.id).sort().join('\u0001')
   useEffect(() => {
     if (!showFilter && filterQuery !== '') setFilterQuery('')
@@ -4854,6 +4862,11 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
         'aria-controls': 'cdx-wm-list',
         onChange: (event) => setFilterQuery(event.target.value),
       }),
+      treeVisible && filterQuery === '' ? h(P.Button, {
+        variant: 'ghost', size: 'sm', className: 'cdx-wm-tree-bulk',
+        title: allCollapsed ? '展开全部工作区' : '折叠全部工作区',
+        onClick: () => setCollapsedIds(allCollapsed ? [] : collapsibleIds),
+      }, allCollapsed ? '全部展开' : '全部折叠') : null,
       filterQuery !== '' ? h(P.Button, {
         variant: 'ghost', size: 'sm', className: 'cdx-wm-filter-clear',
         'aria-label': '清除工作区筛选', title: '清除工作区筛选',

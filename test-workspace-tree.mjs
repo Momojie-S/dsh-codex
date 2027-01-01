@@ -12,7 +12,7 @@ const end = source.indexOf('function workspaceMenuOptionLabel(', start)
 assert.ok(moveStart >= 0 && moveEnd > moveStart, 'workspace move helper block must exist in client source')
 assert.ok(start >= 0 && end > start, 'workspace tree helper block must exist in client source')
 const snippet = source.slice(moveStart, moveEnd) + '\n' + source.slice(start, end) + `
-globalThis.__workspaceTreeApi = { workspaceMoveKey, workspaceParentKey, workspaceTreeItems, workspaceSiblingKeys, workspaceSearchOptions, workspaceAncestorIds, workspaceExpandForIds }
+globalThis.__workspaceTreeApi = { workspaceMoveKey, workspaceParentKey, workspaceTreeItems, workspaceSiblingKeys, workspaceSearchOptions, workspaceAncestorIds, workspaceExpandForIds, workspaceCollapsibleIds }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-workspace-tree-helpers.js' })
@@ -221,6 +221,26 @@ test('workspaceExpandForIds: removes target ids and existing ancestors from coll
   assert.deepEqual(plain(api.workspaceExpandForIds(['D:/root', 'D:/root/a'], options, [null, '', 'D:/missing'])), ['D:/root', 'D:/root/a'])
   assert.deepEqual(plain(api.workspaceExpandForIds(null, options, 'D:/root/a')), [])
   assert.deepEqual(collapsed, ['D:/root', 'D:/root/a', 'D:/root/b', 'D:/other', ''])
+})
+
+test('workspaceCollapsibleIds: lists visible parent ids in tree order and ignores leaves, duplicates and invalid entries', () => {
+  const options = [
+    { id: 'D:/work/a/deep/leaf', text: 'leaf' },
+    { id: 'D:/work/b', text: 'b' },
+    { id: 'D:/work/a', text: 'a' },
+    { id: 'D:/work', text: 'work' },
+    { id: 'D:/work/a/deep', text: 'deep' },
+    { id: 'D:/work/a', text: 'duplicate a' },
+    { id: '', text: 'empty' },
+    null,
+  ]
+  const before = plain(options)
+  assert.deepEqual(plain(api.workspaceCollapsibleIds(options)), ['D:/work', 'D:/work/a', 'D:/work/a/deep'])
+  assert.deepEqual(plain(api.workspaceCollapsibleIds([])), [])
+  assert.deepEqual(plain(api.workspaceCollapsibleIds(null)), [])
+  assert.deepEqual(plain(api.workspaceCollapsibleIds([{ id: 'D:/root', text: 'root' }])), [])
+  assert.deepEqual(plain(api.workspaceCollapsibleIds([{ id: 'D:/root', text: 'root' }, { id: 'D:/root/child', text: 'child' }])), ['D:/root'])
+  assert.deepEqual(plain(options), before)
 })
 
 test('workspaceMoveKey + workspaceTreeItems: reorders only the target sibling group and keeps other groups intact', () => {
