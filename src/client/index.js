@@ -90,6 +90,7 @@ const CSS = `
 .cdx-search-date-label { flex:none; }
 .cdx-search-date-input { flex:1; min-width:0; width:0; height:28px; padding:0 4px; border-radius:8px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font:inherit; font-size:11.5px; line-height:16px; }
 .cdx-search-date-clear.cdx-search-date-clear { flex:none; width:24px; height:24px; min-width:24px; padding:0; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-search-date-error { margin-top:4px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-state-error-primary,#d64545); overflow-wrap:anywhere; }
 .cdx-search { display:flex; width:100%; margin-top:0; flex:1; min-width:0; }
 .cdx-search input { font-size:13px; }
 .cdx-search-row .cdx-search input { padding-right:32px; }
@@ -338,6 +339,7 @@ const CSS = `
   .cdx-search-date { font-size:12.5px; line-height:18px; }
   .cdx-search-date-input { height:34px; font-size:13px; }
   .cdx-search-date-clear.cdx-search-date-clear { width:34px; height:34px; min-width:34px; }
+  .cdx-search-date-error { font-size:12.5px; line-height:18px; }
   .cdx-thread { min-height:52px; padding:0; border-radius:12px; }
   .cdx-thread-open { min-height:52px; padding:10px 4px 10px 12px; }
   .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; margin-right:6px; border-radius:10px; }
@@ -819,6 +821,15 @@ function threadMatchesSearchDates(thread, from, to) {
   if (start !== null && ms < start) return false
   if (end !== null && ms > end) return false
   return true
+}
+
+function searchDateRangeInvalid(from, to) {
+  const start = searchDateParts(from)
+  const end = searchDateParts(to)
+  if (!start || !end) return false
+  if (start.year !== end.year) return start.year > end.year
+  if (start.month !== end.month) return start.month > end.month
+  return start.day > end.day
 }
 
 function searchResultMatches(result) {
@@ -5136,6 +5147,8 @@ function CodexPage() {
   const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
   const searchDateFilterActive = searchFrom !== '' || searchTo !== ''
+  const searchDatesInvalid = searchDateRangeInvalid(searchFrom, searchTo)
+  const searchEmptyText = searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : (searchDatesInvalid ? '' : (searchDateFilterActive ? '所选日期范围内没有匹配的对话。' : '没有匹配的对话。'))
   const effectiveThreadSort = searchQuery !== '' ? validSearchSort(searchSort) : 'newest'
 
   const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
@@ -5450,37 +5463,43 @@ function CodexPage() {
             display: searchSortLabel(searchSort),
             triggerClassName: 'cdx-search-sort-trigger',
           })) : null,
-        searchQuery !== '' ? h('div', { className: 'cdx-search-dates' },
-          h('label', { className: 'cdx-search-date' },
-            h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '从'),
-            h('input', {
-              type: 'date',
-              className: 'cdx-search-date-input cdx-search-date-from',
-              ref: searchFromRef,
-              value: searchFrom,
-              max: searchTo || undefined,
-              'aria-label': '搜索起始日期',
-              title: '搜索起始日期',
-              onChange: (event) => setSearchFrom(validSearchDate(event.target.value)),
-            })),
-          h('label', { className: 'cdx-search-date' },
-            h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '至'),
-            h('input', {
-              type: 'date',
-              className: 'cdx-search-date-input cdx-search-date-to',
-              value: searchTo,
-              min: searchFrom || undefined,
-              'aria-label': '搜索结束日期',
-              title: '搜索结束日期',
-              onChange: (event) => setSearchTo(validSearchDate(event.target.value)),
-            })),
-          searchDateFilterActive ? h(P.Button, {
-            variant: 'ghost', size: 'sm', className: 'cdx-search-date-clear',
-            'aria-label': '清除日期筛选',
-            title: '清除日期筛选',
-            icon: h(P.IconCloseOutlineRegular, { size: 12 }),
-            onClick: clearSearchDates,
-          }) : null) : null,
+        searchQuery !== '' ? h('div', { className: 'cdx-search-date-box' },
+          h('div', { className: 'cdx-search-dates' },
+            h('label', { className: 'cdx-search-date' },
+              h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '从'),
+              h('input', {
+                type: 'date',
+                className: 'cdx-search-date-input cdx-search-date-from',
+                ref: searchFromRef,
+                value: searchFrom,
+                max: searchTo || undefined,
+                'aria-label': '搜索起始日期',
+                title: '搜索起始日期',
+                'aria-invalid': searchDatesInvalid ? 'true' : undefined,
+                'aria-describedby': searchDatesInvalid ? 'cdx-search-date-error' : undefined,
+                onChange: (event) => setSearchFrom(validSearchDate(event.target.value)),
+              })),
+            h('label', { className: 'cdx-search-date' },
+              h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '至'),
+              h('input', {
+                type: 'date',
+                className: 'cdx-search-date-input cdx-search-date-to',
+                value: searchTo,
+                min: searchFrom || undefined,
+                'aria-label': '搜索结束日期',
+                title: '搜索结束日期',
+                'aria-invalid': searchDatesInvalid ? 'true' : undefined,
+                'aria-describedby': searchDatesInvalid ? 'cdx-search-date-error' : undefined,
+                onChange: (event) => setSearchTo(validSearchDate(event.target.value)),
+              })),
+            searchDateFilterActive ? h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-search-date-clear',
+              'aria-label': '清除日期筛选',
+              title: '清除日期筛选',
+              icon: h(P.IconCloseOutlineRegular, { size: 12 }),
+              onClick: clearSearchDates,
+            }) : null),
+          searchDatesInvalid ? h('div', { id: 'cdx-search-date-error', className: 'cdx-search-date-error', role: 'alert' }, '起始日期不能晚于结束日期。') : null) : null,
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
         pending.length > 0 ? h('button', {
@@ -5494,7 +5513,7 @@ function CodexPage() {
         listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
         !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
         !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
-        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible ? h('div', { className: 'cdx-list-empty' }, searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : (searchDateFilterActive ? '所选日期范围内没有匹配的对话。' : '没有匹配的对话。')) : null,
+        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible && searchEmptyText !== '' ? h('div', { className: 'cdx-list-empty' }, searchEmptyText) : null,
         !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
         groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),

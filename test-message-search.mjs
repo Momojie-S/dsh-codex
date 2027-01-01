@@ -20,6 +20,7 @@ globalThis.__searchApi = {
   validSearchDate,
   searchDateBoundary,
   threadMatchesSearchDates,
+  searchDateRangeInvalid,
   searchResultMatches,
 }
 `
@@ -115,6 +116,21 @@ test('search date helpers: strict local YYYY-MM-DD validation and inclusive loca
     assert.equal(api.threadMatchesSearchDates(bad, '', ''), true)
   }
   assert.equal(api.threadMatchesSearchDates({ updatedAt: String(jan10Noon.updatedAt) }, '2027-01-10', '2027-01-10'), true)
+})
+
+test('search date range validation: only two valid dates in reverse order are invalid', () => {
+  assert.equal(api.searchDateRangeInvalid('2027-01-10', '2027-01-11'), false)
+  assert.equal(api.searchDateRangeInvalid('2027-01-10', '2027-01-10'), false)
+  assert.equal(api.searchDateRangeInvalid('2027-01-11', '2027-01-10'), true)
+  assert.equal(api.searchDateRangeInvalid(' 2027-01-11 ', '2027-01-10'), true)
+  assert.equal(api.searchDateRangeInvalid('2027-02-01', '2027-01-31'), true)
+  assert.equal(api.searchDateRangeInvalid('2028-01-01', '2027-12-31'), true)
+  assert.equal(api.searchDateRangeInvalid('', '2027-01-10'), false)
+  assert.equal(api.searchDateRangeInvalid('2027-01-11', ''), false)
+  assert.equal(api.searchDateRangeInvalid('2027-02-30', '2027-01-10'), false)
+  assert.equal(api.searchDateRangeInvalid('2027-01-11', 'invalid'), false)
+  assert.equal(api.searchDateRangeInvalid(null, undefined), false)
+  assert.equal(api.searchDateRangeInvalid(42, '2027-01-10'), false)
 })
 
 test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {
