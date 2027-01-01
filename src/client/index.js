@@ -79,6 +79,14 @@ const CSS = `
 .cdx-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 4px 10px; gap:8px; }
 .cdx-brand { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; letter-spacing:.1px; color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-side-head-actions { display:flex; align-items:center; gap:2px; }
+.cdx-workspace-row { display:flex; align-items:center; gap:6px; margin-top:8px; min-width:0; }
+.cdx-workspace-caption { flex:none; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-workspace-row .cdx-picker { flex:1; min-width:0; }
+.cdx-workspace-picker.cdx-workspace-picker { width:100%; height:34px; min-height:34px; padding:0 9px; border-radius:10px; justify-content:flex-start; gap:5px; font-size:12px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-workspace-picker .cdx-picker-icon { flex:none; display:inline-flex; align-items:center; }
+.cdx-workspace-picker .cdx-picker-label { flex:1; min-width:0; max-width:100%; text-align:left; }
+.cdx-workspace-picker .cdx-picker-chevron { margin-left:auto; }
+.cdx-menu-list.cdx-workspace-menu { max-width:min(320px, calc(100vw - 16px)); }
 .cdx-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; min-width:28px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; }
 .cdx-icon-btn.cdx-icon-btn { width:30px; height:30px; min-width:30px; padding:0; background:transparent; border:none; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-icon-btn:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
@@ -384,6 +392,9 @@ const CSS = `
   .cdx-brand-row { padding:0 2px 8px; }
   .cdx-brand { font-size:16px; }
   .cdx-icon-btn.cdx-icon-btn { width:40px; height:40px; min-width:40px; border-radius:10px; }
+  .cdx-workspace-row { margin-top:10px; }
+  .cdx-workspace-caption { font-size:12.5px; line-height:18px; }
+  .cdx-workspace-picker.cdx-workspace-picker { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
   .cdx-search-row { margin-top:10px; }
   .cdx-search { margin-top:0; height:40px; padding:0 10px; }
@@ -1452,6 +1463,108 @@ async function copyTextToClipboard(text) {
 
 function isAbsoluteCwd(value) {
   return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(value)
+}
+
+const WORKSPACE_STORAGE_KEY = 'dsh-codex-workspace-v1'
+const WORKSPACE_ALL_OPTION_ID = '__all__'
+
+function workspacePathKey(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (raw === '') return ''
+  const windows = /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\')
+  let path = windows ? raw.replace(/\\/g, '/') : raw
+  if (path.length > 1) path = path.replace(/\/+$/, '')
+  if (path === '') path = raw.startsWith('/') ? '/' : path
+  if (windows && /^[A-Za-z]:$/.test(path)) path += '/'
+  return path
+}
+
+function isUsableWorkspaceCwd(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  return raw !== '' && isAbsoluteCwd(raw) && workspacePathKey(raw) !== ''
+}
+
+function workspaceLabel(cwd) {
+  const raw = typeof cwd === 'string' ? cwd.trim() : ''
+  if (raw === '') return ''
+  const trimmed = raw.replace(/[\\/]+$/, '')
+  if (trimmed === '' || /^[A-Za-z]:$/.test(trimmed)) return raw
+  const parts = trimmed.split(/[\\/]+/)
+  return parts[parts.length - 1] || raw
+}
+
+function workspaceSuffix(path, peerPaths) {
+  const trimSeparators = (value) => {
+    const raw = String(value)
+    const trimmed = raw.replace(/[\\/]+$/, '')
+    return trimmed !== '' ? trimmed : raw
+  }
+  const parts = trimSeparators(path).split(/([\\/])/)
+  const peers = peerPaths.map((peer) => trimSeparators(peer).split(/([\\/])/))
+  const suffixAt = (items, count) => items.slice(-(2 * count - 1)).join('')
+  let count = 1
+  while (2 * count - 1 < parts.length && (suffixAt(parts, count) === '' || peers.some((peer) => suffixAt(peer, count) === suffixAt(parts, count)))) {
+    count += 1
+  }
+  return suffixAt(parts, count)
+}
+
+function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [] } = {}) {
+  const ordered = []
+  const seen = new Set()
+  const add = (value) => {
+    const raw = typeof value === 'string' ? value.trim() : ''
+    if (!isUsableWorkspaceCwd(raw)) return
+    const id = workspacePathKey(raw)
+    if (seen.has(id)) return
+    seen.add(id)
+    ordered.push({ id, cwd: raw })
+  }
+  add(defaultCwd)
+  for (const thread of Array.isArray(threads) ? threads : []) add(thread && thread.cwd)
+  for (const value of Array.isArray(extraCwds) ? extraCwds : []) add(value)
+  const bases = ordered.map((item) => workspaceLabel(item.cwd) || item.cwd)
+  const counts = new Map()
+  for (const base of bases) counts.set(base, (counts.get(base) || 0) + 1)
+  return ordered.map((item, index) => {
+    const base = bases[index]
+    let text = base
+    if (counts.get(base) > 1) {
+      const peers = ordered
+        .filter((other, otherIndex) => otherIndex !== index && bases[otherIndex] === base)
+        .map((other) => other.cwd)
+      const suffix = workspaceSuffix(item.cwd, peers)
+      if (suffix !== '') text = `${base} (${suffix})`
+    }
+    return { id: item.id, cwd: item.cwd, text, label: text, description: item.cwd }
+  })
+}
+
+function workspaceMatchesThread(thread, workspaceKey) {
+  return workspaceKey === '' || workspacePathKey(thread && thread.cwd) === workspaceKey
+}
+
+function workspaceMenuValue(workspaceKey) {
+  return workspaceKey === '' ? WORKSPACE_ALL_OPTION_ID : workspaceKey
+}
+
+function loadStoredWorkspaceCwd(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return ''
+    const raw = storage.getItem(WORKSPACE_STORAGE_KEY)
+    const value = typeof raw === 'string' ? raw.trim() : ''
+    return isUsableWorkspaceCwd(value) ? value : ''
+  } catch {
+    return ''
+  }
+}
+
+function saveStoredWorkspaceCwd(storage, cwd) {
+  try {
+    if (!storage || typeof storage.setItem !== 'function') return
+    const value = typeof cwd === 'string' ? cwd.trim() : ''
+    storage.setItem(WORKSPACE_STORAGE_KEY, isUsableWorkspaceCwd(value) ? value : '')
+  } catch { /* 存储不可用时保留当前页面选择 */ }
 }
 
 function makeClientMessageId() {
@@ -3488,7 +3601,11 @@ function CodexPage() {
   const [alert, setAlert] = useState('')
   const [listError, setListError] = useState('')
   const [draft, setDraft] = useState('')
-  const [newCwd, setNewCwd] = useState('')
+  const initialWorkspaceCwdRef = useRef(null)
+  if (initialWorkspaceCwdRef.current === null) initialWorkspaceCwdRef.current = loadStoredWorkspaceCwd(sidebarStorageObject())
+  const [workspaceCwd, setWorkspaceCwd] = useState(initialWorkspaceCwdRef.current)
+  const workspaceCwdRef = useRef(initialWorkspaceCwdRef.current)
+  const [newCwd, setNewCwd] = useState(initialWorkspaceCwdRef.current)
   const initialChatPrefsRef = useRef(null)
   if (initialChatPrefsRef.current === null) initialChatPrefsRef.current = loadChatPrefs()
   const initialChatPrefs = initialChatPrefsRef.current
@@ -3572,7 +3689,7 @@ function CodexPage() {
   const promptNavRef = useRef({ index: null, draft: '' })
   const forgottenDraftIdsRef = useRef(new Set())
   const newSelectionRef = useRef(0)
-  const newCwdRef = useRef('')
+  const newCwdRef = useRef(initialWorkspaceCwdRef.current)
   const scrollRef = useRef(null)
   const followPresentRef = useRef(true)
   const lastScrollTopRef = useRef(0)
@@ -3875,6 +3992,7 @@ function CodexPage() {
 
   useEffect(() => { activeThreadRef.current = activeThread }, [activeThread])
   useEffect(() => { selectedIdRef.current = selectedId }, [selectedId])
+  useEffect(() => { workspaceCwdRef.current = workspaceCwd }, [workspaceCwd])
   useEffect(() => { selectedModelRef.current = selectedModel }, [selectedModel])
   useEffect(() => { selectedEffortRef.current = selectedEffort }, [selectedEffort])
   useEffect(() => { selectedServiceTierRef.current = selectedServiceTier }, [selectedServiceTier])
@@ -3982,6 +4100,7 @@ function CodexPage() {
     }
   }, [searchQuery, searchSort])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
+  useEffect(() => { saveStoredWorkspaceCwd(sidebarStorageObject(), workspaceCwd) }, [workspaceCwd])
   useEffect(() => {
     const id = pinFocusRequestRef.current
     if (!id) return
@@ -4000,6 +4119,16 @@ function CodexPage() {
       if (event.key === PINNED_THREADS_STORAGE_KEY || event.key === null) setPinnedIds(loadStoredIdList(PINNED_THREADS_STORAGE_KEY))
       if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
       if (event.key === CHAT_PREFS_STORAGE_KEY || event.key === null) chatPrefsRef.current = loadChatPrefs()
+      if (event.key === WORKSPACE_STORAGE_KEY || event.key === null) {
+        const next = loadStoredWorkspaceCwd(sidebarStorageObject())
+        if (next !== workspaceCwdRef.current) {
+          workspaceCwdRef.current = next
+          setWorkspaceCwd(next)
+          const fallback = next !== '' ? next : ((statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || '')
+          newCwdRef.current = fallback
+          setNewCwd(fallback)
+        }
+      }
       if (event.key === USAGE_LIMIT_STORAGE_KEY || event.key === null) syncUsageLimitFromStorage()
     }
     window.addEventListener('storage', onStorage)
@@ -4921,7 +5050,27 @@ function CodexPage() {
     setTimeout(() => { if (textareaRef.current) textareaRef.current.focus() }, 0)
   }
 
+  const followActiveThreadWorkspace = (nextCwd, previousCwd = null) => {
+    const current = workspaceCwdRef.current
+    if (current === '') return false
+    const next = typeof nextCwd === 'string' ? nextCwd.trim() : ''
+    const nextKey = workspacePathKey(next)
+    if (!isUsableWorkspaceCwd(next) || nextKey === '') return false
+    if (previousCwd !== null && workspacePathKey(previousCwd) !== workspacePathKey(current)) return false
+    if (nextKey === workspacePathKey(current)) return false
+    workspaceCwdRef.current = next
+    setWorkspaceCwd(next)
+    newCwdRef.current = next
+    setNewCwd(next)
+    return true
+  }
+
   const startNew = () => {
+    const workspaceStartCwd = workspaceCwdRef.current
+    if (workspaceStartCwd !== '') {
+      newCwdRef.current = workspaceStartCwd
+      setNewCwd(workspaceStartCwd)
+    }
     selectedIdRef.current = null
     setSelectedId(null)
     setArchivedView(false)
@@ -5208,6 +5357,7 @@ function CodexPage() {
       const planSupported = (collabModesRef.current || []).some((m) => m && m.mode === 'plan')
       if (!threadId) {
         const cwd = (newCwdRef.current || (statusRef.current.config && statusRef.current.config.defaultCwd) || '').trim()
+        const workspaceKeyAtStart = workspacePathKey(workspaceCwdRef.current)
         const started = await rpc('thread/start', {
           ...(cwd ? { cwd } : {}),
           ...(model ? { model } : {}),
@@ -5218,6 +5368,11 @@ function CodexPage() {
         const thread = started && started.thread
         if (!thread || typeof thread.id !== 'string') throw new Error('Codex 服务端没有返回新线程。')
         threadId = thread.id
+        const returnedCwd = typeof thread.cwd === 'string' ? thread.cwd.trim() : ''
+        const createdCwd = returnedCwd !== '' ? returnedCwd : cwd
+        if (createdCwd !== '' && newSelectionRef.current === submittedSelection && workspacePathKey(workspaceCwdRef.current) === workspaceKeyAtStart) {
+          followActiveThreadWorkspace(createdCwd)
+        }
         targetDraftKey = threadId
         let adoptView = false
         if (submittedFromNew && newSelectionRef.current === submittedSelection) {
@@ -5618,11 +5773,13 @@ function CodexPage() {
     setCwdError('')
     try {
       const notifySeqBefore = cwdNotifySeqRef.current
+      const previousCwd = activeThread && activeThread.id === id && typeof activeThread.cwd === 'string' ? activeThread.cwd : ''
       await rpc('thread/settings/update', { threadId: id, cwd: nextCwd })
       const latestNotify = cwdNotifyRef.current
       const finalCwd = cwdNotifySeqRef.current !== notifySeqBefore && latestNotify.threadId === id && latestNotify.cwd !== ''
         ? latestNotify.cwd
         : nextCwd
+      followActiveThreadWorkspace(finalCwd, previousCwd)
       setActiveThread((prev) => prev && prev.id === id ? { ...prev, cwd: finalCwd } : prev)
       setThreads((prev) => prev.map((t) => t.id === id ? { ...t, cwd: finalCwd } : t))
       setCwdOpen(false)
@@ -5907,12 +6064,55 @@ function CodexPage() {
   const currentServiceTierOption = serviceTierOptions.find((o) => o.id === selectedServiceTier) || null
   const serviceTierLabel = currentServiceTierOption ? currentServiceTierOption.text : (selectedServiceTier || '默认')
 
+  const selectedWorkspaceKey = workspacePathKey(workspaceCwd)
+  const workspaceOptions = useMemo(() => buildWorkspaceOptions({
+    defaultCwd: (status && status.config && status.config.defaultCwd) || '',
+    threads,
+    extraCwds: [
+      workspaceCwd,
+      activeThread && activeThread.cwd,
+      ...serverSearchResults.map((thread) => thread && thread.cwd),
+    ],
+  }), [status, threads, workspaceCwd, activeThread, serverSearchResults])
+  const selectedWorkspaceOption = workspaceOptions.find((option) => option.id === selectedWorkspaceKey) || null
+  const selectedWorkspaceLabel = selectedWorkspaceKey === ''
+    ? '全部工作区'
+    : (selectedWorkspaceOption ? selectedWorkspaceOption.text : (workspaceLabel(workspaceCwd) || workspaceCwd))
+  const workspacePickerOptions = useMemo(() => [
+    {
+      id: WORKSPACE_ALL_OPTION_ID,
+      text: '全部工作区',
+      label: '全部工作区',
+      description: '显示所有工作区的会话；新对话使用默认工作目录',
+      icon: h(P.IconWorkspaceTreeOutlineRegular, { size: 15 }),
+    },
+    ...workspaceOptions.map((option) => ({ ...option, icon: h(P.IconFolderCloseRegular, { size: 15 }) })),
+  ], [workspaceOptions])
+  const workspacePickerValue = workspaceMenuValue(selectedWorkspaceKey)
+  const handleWorkspaceChange = (id) => {
+    if (id === WORKSPACE_ALL_OPTION_ID) {
+      workspaceCwdRef.current = ''
+      setWorkspaceCwd('')
+      const fallback = (status && status.config && status.config.defaultCwd) || ''
+      newCwdRef.current = fallback
+      setNewCwd(fallback)
+      return
+    }
+    const option = workspaceOptions.find((item) => item.id === id)
+    if (!option) return
+    workspaceCwdRef.current = option.cwd
+    setWorkspaceCwd(option.cwd)
+    newCwdRef.current = option.cwd
+    setNewCwd(option.cwd)
+  }
+
   const filteredThreads = useMemo(() => {
     const query = searchQuery
     const q = query.toLowerCase()
-    if (q === '') return threads
+    if (q === '') return threads.filter((thread) => workspaceMatchesThread(thread, selectedWorkspaceKey))
     const sort = validSearchSort(searchSort)
     const localMatches = threads.filter((t) => {
+      if (!workspaceMatchesThread(t, selectedWorkspaceKey)) return false
       if (!threadMatchesSearchDates(t, searchFrom, searchTo)) return false
       const haystack = [threadTitle(t), t.preview || '', t.cwd || '', t.model || ''].join('\n').toLowerCase()
       return haystack.includes(q)
@@ -5920,6 +6120,7 @@ function CodexPage() {
     if (serverSearchQuery !== query || serverSearchError !== '' || serverSearchResults.length === 0) return localMatches
     const byId = new Map()
     for (const thread of serverSearchResults) {
+      if (!workspaceMatchesThread(thread, selectedWorkspaceKey)) continue
       if (threadMatchesSearchDates(thread, searchFrom, searchTo)) byId.set(thread.id, thread)
     }
     for (const thread of localMatches) {
@@ -5927,12 +6128,21 @@ function CodexPage() {
       if (!existing || (thread.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(thread.id, thread)
     }
     return [...byId.values()].sort((a, b) => compareSearchThreads(a, b, sort))
-  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError, searchSort, searchFrom, searchTo])
+  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError, searchSort, searchFrom, searchTo, selectedWorkspaceKey])
   const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
   const searchDateFilterActive = searchFrom !== '' || searchTo !== ''
   const searchDatesInvalid = searchDateRangeInvalid(searchFrom, searchTo)
-  const searchEmptyText = searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : (searchDatesInvalid ? '' : (searchDateFilterActive ? '所选日期范围内没有匹配的对话。' : '没有匹配的对话。'))
+  const searchEmptyText = searchErrorVisible !== ''
+    ? '已加载的对话中没有匹配项。'
+    : (searchDatesInvalid
+      ? ''
+      : (searchDateFilterActive
+        ? (selectedWorkspaceKey === '' ? '所选日期范围内没有匹配的对话。' : '当前工作区所选日期范围内没有匹配的对话。')
+        : (selectedWorkspaceKey === '' ? '没有匹配的对话。' : '当前工作区中没有匹配的对话。')))
+  const visibleArchivedThreads = useMemo(
+    () => (selectedWorkspaceKey === '' ? archivedThreads : archivedThreads.filter((thread) => workspaceMatchesThread(thread, selectedWorkspaceKey))),
+    [archivedThreads, selectedWorkspaceKey])
   const effectiveThreadSort = searchQuery !== '' ? validSearchSort(searchSort) : 'newest'
 
   const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
@@ -6245,6 +6455,20 @@ function CodexPage() {
               icon: h(P.IconPanelLeftOutlineRegular, { size: 16 }),
               onClick: toggleSidebarCollapsed,
             })) : null)),
+        h('div', { className: 'cdx-workspace-row' },
+          h('span', { className: 'cdx-workspace-caption' }, '工作区'),
+          h(MenuPicker, {
+            value: workspacePickerValue,
+            options: workspacePickerOptions,
+            onChange: handleWorkspaceChange,
+            icon: selectedWorkspaceKey === '' ? h(P.IconWorkspaceTreeOutlineRegular, { size: 15 }) : h(P.IconFolderCloseRegular, { size: 15 }),
+            ariaLabel: `切换工作区，当前：${selectedWorkspaceLabel}`,
+            display: selectedWorkspaceLabel,
+            side: 'bottom',
+            align: 'start',
+            triggerClassName: 'cdx-workspace-picker',
+            listClassName: 'cdx-workspace-menu',
+          })),
         h(P.Button, {
           variant: 'outline', size: 'md', className: 'cdx-new-btn',
           icon: h(P.IconPlusOutlineRegular, { size: 16 }),
@@ -6328,11 +6552,11 @@ function CodexPage() {
         archivedView ? h('div', { className: 'cdx-archived-view' },
           h('div', { className: 'cdx-archived-head' },
             h('span', { className: 'cdx-archived-heading' }, '已归档对话'),
-            archivedThreads.length > 0 ? h('span', { className: 'cdx-archived-count' }, `已加载 ${archivedThreads.length} 个`) : null),
+            visibleArchivedThreads.length > 0 ? h('span', { className: 'cdx-archived-count' }, `已加载 ${visibleArchivedThreads.length} 个`) : null),
           archivedError !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, archivedError) : null,
           archivedLoading ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在加载已归档对话…') : null,
-          !archivedLoading && archivedThreads.length === 0 && archivedError === '' ? h('div', { className: 'cdx-list-empty' }, '还没有已归档的对话。') : null,
-          archivedThreads.map((thread) => h('div', { key: thread.id, className: 'cdx-archived-row', title: threadTitle(thread) },
+          !archivedLoading && visibleArchivedThreads.length === 0 && archivedError === '' ? h('div', { className: 'cdx-list-empty' }, selectedWorkspaceKey === '' ? '还没有已归档的对话。' : '该工作区还没有已归档的对话。') : null,
+          visibleArchivedThreads.map((thread) => h('div', { key: thread.id, className: 'cdx-archived-row', title: threadTitle(thread) },
             h('div', { className: 'cdx-archived-main' },
               h('span', { className: 'cdx-archived-row-title' }, threadTitle(thread)),
               h('span', { className: 'cdx-archived-row-meta' }, [thread.model ? `${thread.model} · ` : '', formatRelative(thread.updatedAt)].join(''))),
@@ -6354,6 +6578,7 @@ function CodexPage() {
         !archivedView && !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
         !archivedView && !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
         !archivedView && !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible && searchEmptyText !== '' ? h('div', { className: 'cdx-list-empty' }, searchEmptyText) : null,
+        !archivedView && !listError && searchQuery === '' && threads.length > 0 && selectedWorkspaceKey !== '' && filteredThreads.length === 0 ? h('div', { className: 'cdx-list-empty' }, '当前工作区还没有 Codex 对话。新对话会使用此工作目录。') : null,
         !archivedView && !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
         !archivedView ? groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),
