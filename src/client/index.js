@@ -806,6 +806,23 @@ function saveStoredIdList(key, ids) {
   } catch { /* 浏览器禁用存储时只保留当前会话内状态 */ }
 }
 
+function pinnedThreadLookupBatches(pinnedIds, loadedIds, attemptedIds = [], batchSize = 100) {
+  const loaded = new Set((Array.isArray(loadedIds) ? loadedIds : []).filter((id) => typeof id === 'string' && id !== ''))
+  const attempted = new Set((Array.isArray(attemptedIds) ? attemptedIds : []).filter((id) => typeof id === 'string' && id !== ''))
+  const seen = new Set()
+  const missing = []
+  for (const value of Array.isArray(pinnedIds) ? pinnedIds : []) {
+    if (typeof value !== 'string' || value === '' || seen.has(value)) continue
+    seen.add(value)
+    if (loaded.has(value) || attempted.has(value)) continue
+    missing.push(value)
+  }
+  const size = Number.isInteger(batchSize) && batchSize > 0 ? Math.min(batchSize, 100) : 100
+  const batches = []
+  for (let index = 0; index < missing.length; index += size) batches.push(missing.slice(index, index + size))
+  return batches
+}
+
 function validServiceTier(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -4763,10 +4780,14 @@ function CodexPage() {
   const [status, setStatus] = useState(null)
   const statusRef = useRef(null)
   const [threads, setThreads] = useState([])
+  const [threadListLoaded, setThreadListLoaded] = useState(false)
   const [threadNextCursor, setThreadNextCursor] = useState(null)
   const [threadsLoadingMore, setThreadsLoadingMore] = useState(false)
   const [loadMoreError, setLoadMoreError] = useState('')
   const threadListEpochRef = useRef(0)
+  const threadListReadyEpochRef = useRef(-1)
+  const pinnedLookupEpochRef = useRef(-1)
+  const pinnedLookupAttemptedRef = useRef(new Set())
   const threadNextCursorRef = useRef(null)
   const seenThreadCursorsRef = useRef(new Set())
   const removedThreadIdsRef = useRef(new Set())
@@ -5654,6 +5675,7 @@ function CodexPage() {
 
   const loadThreads = useCallback(async () => {
     const epoch = ++threadListEpochRef.current
+    threadListReadyEpochRef.current = -1
     threadNextCursorRef.current = null
     seenThreadCursorsRef.current = new Set()
     removedThreadIdsRef.current = new Set()
@@ -5678,7 +5700,11 @@ function CodexPage() {
         byId.set(id, applyThreadLiveStatus(summary, liveStatuses.get(id)))
       }
       localSummaries.clear()
+      threadListReadyEpochRef.current = epoch
+      pinnedLookupEpochRef.current = epoch
+      pinnedLookupAttemptedRef.current = new Set()
       setThreads([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+      setThreadListLoaded(true)
       const nextCursor = result && typeof result.nextCursor === 'string' && result.nextCursor !== '' ? result.nextCursor : null
       threadNextCursorRef.current = nextCursor
       setThreadNextCursor(nextCursor)
@@ -5724,6 +5750,61 @@ function CodexPage() {
       if (epoch === threadListEpochRef.current) setThreadsLoadingMore(false)
     }
   }, [threadsLoadingMore])
+
+  useEffect(() => {
+    if (!threadListLoaded) return
+    const epoch = threadListEpochRef.current
+    if (threadListReadyEpochRef.current !== epoch) return
+    if (!(statusRef.current && statusRef.current.connected)) return
+    if (pinnedLookupEpochRef.current !== epoch) {
+      pinnedLookupEpochRef.current = epoch
+      pinnedLookupAttemptedRef.current = new Set()
+    }
+    const attempted = pinnedLookupAttemptedRef.current
+    const pinnedSet = new Set(pinnedIds)
+    for (const id of attempted) {
+      if (!pinnedSet.has(id)) attempted.delete(id)
+    }
+    const batches = pinnedThreadLookupBatches(pinnedIds, threads.map((thread) => thread.id), [...attempted, ...removedThreadIdsRef.current])
+    if (batches.length === 0) return
+    for (const batch of batches) {
+      for (const id of batch) attempted.add(id)
+    }
+    const requested = new Set(batches.flat())
+    void (async () => {
+      try {
+        const results = await Promise.allSettled(batches.map((batch) => rpc('thread/list', {
+          limit: 100,
+          sortKey: 'updated_at',
+          includedThreadIds: batch,
+        })))
+        if (epoch !== threadListEpochRef.current) return
+        const summaries = new Map()
+        for (const result of results) {
+          if (result.status !== 'fulfilled') continue
+          const data = Array.isArray(result.value && result.value.data) ? result.value.data : []
+          for (const raw of data) {
+            const summary = threadSummary(raw)
+            if (!summary.id || !requested.has(summary.id) || removedThreadIdsRef.current.has(summary.id) || summaries.has(summary.id)) continue
+            summaries.set(summary.id, summary)
+          }
+        }
+        if (summaries.size === 0) return
+        const liveStatuses = liveThreadStatusesRef.current
+        setThreads((prev) => {
+          const byId = new Map(prev.map((thread) => [thread.id, thread]))
+          let changed = false
+          for (const summary of summaries.values()) {
+            if (byId.has(summary.id)) continue
+            byId.set(summary.id, applyThreadLiveStatus(summary, liveStatuses.get(summary.id)))
+            changed = true
+          }
+          if (!changed) return prev
+          return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        })
+      } catch { /* 补载旧置顶会话失败时保留已加载列表，手动刷新或重新连接后可重试 */ }
+    })()
+  }, [pinnedIds, threads, threadListLoaded])
 
   const loadArchivedThreads = useCallback(async () => {
     const epoch = ++archivedEpochRef.current
