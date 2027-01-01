@@ -237,6 +237,10 @@ const CSS = `
 .cdx-alert { display:flex; align-items:flex-start; gap:8px; margin-bottom:8px; padding:9px 10px 9px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:12.5px; line-height:19px; overflow-wrap:anywhere; }
 .cdx-alert-text { flex:1; min-width:0; white-space:pre-wrap; }
 .cdx-alert-close.cdx-alert-close { flex:none; width:24px; height:24px; min-width:24px; padding:0; color:inherit; }
+.cdx-catalog-notice { display:flex; align-items:center; gap:8px; margin-bottom:8px; padding:6px 8px 6px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; }
+.cdx-catalog-notice.error { border-color:var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); }
+.cdx-catalog-notice-text { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.cdx-catalog-retry.cdx-catalog-retry { flex:none; height:24px; min-height:24px; padding:0 8px; color:inherit; font-size:12px; }
 .cdx-composer { display:flex; flex-direction:column; min-height:98px; padding:8px 0 0; border-radius:28px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 0 0 0.5px rgba(0,0,0,.1),0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03); min-width:0; }
 .cdx-textarea { width:100%; min-height:36px; max-height:200px; margin:0; padding:4px 20px 0; border:none; outline:none; resize:none; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-y:auto; }
 .cdx-textarea::placeholder { color:var(--dsw-alias-label-tertiary,#81858c); }
@@ -905,6 +909,32 @@ async function fetchModelCatalog(fetchPage) {
     cursor = next
   }
   return [...models.values()]
+}
+
+const MODEL_CATALOG_ERROR_MAX_LENGTH = 300
+
+function catalogErrorSummary(reason) {
+  let text = ''
+  if (typeof reason === 'string') text = reason.trim()
+  else if (reason && typeof reason === 'object' && typeof reason.message === 'string') text = reason.message.trim()
+  if (text === '') return '未知错误'
+  return text.length > MODEL_CATALOG_ERROR_MAX_LENGTH ? `${text.slice(0, MODEL_CATALOG_ERROR_MAX_LENGTH)}…` : text
+}
+
+function catalogRefreshNotice(status) {
+  if (!status || typeof status !== 'object') return null
+  if (status.phase === 'loading') {
+    return { tone: 'loading', role: 'status', text: '正在刷新模型目录…', retryable: false }
+  }
+  if (status.phase === 'error') {
+    return {
+      tone: 'error',
+      role: 'alert',
+      text: `模型目录刷新失败：${catalogErrorSummary(status.message)}`,
+      retryable: true,
+    }
+  }
+  return null
 }
 
 function normalizeLocalMarkdownPath(value) {
@@ -2736,6 +2766,8 @@ function CodexPage() {
   const selectedEffortRef = useRef(initialChatPrefs.effort)
   const [selectedServiceTier, setSelectedServiceTier] = useState(initialChatPrefs.serviceTier)
   const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
+  const [catalogStatus, setCatalogStatus] = useState({ phase: 'idle', message: '' })
+  const catalogLoadEpochRef = useRef(0)
   const [modeId, setModeId] = useState(initialModeId)
   const modeIdRef = useRef(initialModeId)
   const [approvalPolicy, setApprovalPolicy] = useState(initialApprovalPolicy)
@@ -3216,6 +3248,8 @@ function CodexPage() {
   }, [])
 
   const loadModels = useCallback(async () => {
+    const epoch = ++catalogLoadEpochRef.current
+    setCatalogStatus({ phase: 'loading', message: '' })
     let results
     try {
       results = await Promise.allSettled([
@@ -3224,8 +3258,10 @@ function CodexPage() {
         rpc('collaborationMode/list', {}),
       ])
     } catch {
+      if (catalogLoadEpochRef.current === epoch) setCatalogStatus({ phase: 'error', message: '模型目录请求未完成' })
       return
     }
+    if (catalogLoadEpochRef.current !== epoch) return
     const [modelResult, profileResult, collabResult] = results
     if (modelResult.status === 'fulfilled') {
       const data = modelResult.value
@@ -3271,6 +3307,9 @@ function CodexPage() {
           }
         }
       }
+      setCatalogStatus({ phase: 'idle', message: '' })
+    } else {
+      setCatalogStatus({ phase: 'error', message: catalogErrorSummary(modelResult.reason) })
     }
     if (profileResult.status === 'fulfilled') {
       const value = profileResult.value
@@ -4686,6 +4725,7 @@ function CodexPage() {
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
 
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
+  const catalogNotice = catalogRefreshNotice(catalogStatus)
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
   const threadModelLabel = (() => {
     const found = (Array.isArray(models) ? models : []).find((m) => m && m.id === displayModel)
@@ -4987,6 +5027,18 @@ function CodexPage() {
               icon: h(P.IconCloseOutlineRegular, { size: 14 }),
               onClick: () => setAlert(''),
             })) : null,
+          catalogNotice ? h('div', {
+            className: `cdx-catalog-notice ${catalogNotice.tone}`,
+            role: catalogNotice.role,
+            'aria-live': catalogNotice.tone === 'loading' ? 'polite' : undefined,
+            'aria-atomic': 'true',
+          },
+            h('span', { className: 'cdx-catalog-notice-text' }, catalogNotice.text),
+            catalogNotice.retryable ? h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-catalog-retry',
+              'aria-label': '重试刷新模型目录',
+              onClick: () => { void loadModels() },
+            }, '重试') : null) : null,
           pending.length > 0 ? h('div', { className: 'cdx-pending-header' },
             h('span', { className: 'cdx-pending-title', 'aria-live': 'polite' }, `待处理请求 ${pending.length}`),
             h(P.Button, {
