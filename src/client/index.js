@@ -364,11 +364,14 @@ const CSS = `
 .cdx-wm-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
 .cdx-wm-row:last-child { border-bottom:none; }
 .cdx-wm-main { flex:1 1 180px; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.cdx-wm-heading { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0; }
 .cdx-wm-title { font-size:13px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
+.cdx-wm-default-badge { flex:none; display:inline-block; padding:0 5px; border-radius:999px; font-size:11px; line-height:17px; font-weight:500; color:var(--dsw-alias-state-business-primary,#4176e6); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 12%, transparent); }
 .cdx-wm-path { font-size:11.5px; line-height:17px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
 .cdx-wm-actions { flex:none; display:flex; align-items:center; gap:4px; }
 .cdx-wm-action.cdx-wm-action { height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; }
 .cdx-wm-order.cdx-wm-order { width:30px; min-width:30px; padding:0; }
+.cdx-wm-default.is-default { color:var(--dsw-alias-state-business-primary,#4176e6); }
 .cdx-wm-rename { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
 .cdx-wm-rename-input { flex:1 1 160px; min-width:110px; height:34px; }
 .cdx-wm-rename-input input { font-size:13px; }
@@ -1546,7 +1549,7 @@ function normalizeWorkspaceName(value) {
 }
 
 function emptyWorkspaceRegistry() {
-  return { custom: [], names: [], hidden: [], order: [] }
+  return { custom: [], names: [], hidden: [], order: [], defaultCwd: '' }
 }
 
 function normalizeWorkspaceRegistry(value) {
@@ -1587,7 +1590,10 @@ function normalizeWorkspaceRegistry(value) {
     seenOrder.add(id)
     order.push(id)
   }
-  return { custom, names, hidden, order }
+  const hiddenKeys = new Set(hidden)
+  const defaultRaw = typeof raw.defaultCwd === 'string' ? raw.defaultCwd.trim() : ''
+  const defaultCwd = isUsableWorkspaceCwd(defaultRaw) && !hiddenKeys.has(workspacePathKey(defaultRaw)) ? defaultRaw : ''
+  return { custom, names, hidden, order, defaultCwd }
 }
 
 function loadWorkspaceRegistry(storage) {
@@ -1622,6 +1628,7 @@ function workspaceRegistryAdd(registry, cwd) {
     names: current.names.slice(),
     hidden: current.hidden.filter((key) => key !== id),
     order: current.order.filter((key) => key !== id),
+    defaultCwd: current.defaultCwd,
   }
 }
 
@@ -1632,7 +1639,7 @@ function workspaceRegistryRename(registry, workspaceKey, name) {
   const label = normalizeWorkspaceName(name)
   const names = current.names.filter((entry) => entry.id !== id)
   if (label !== '') names.push({ id, name: label })
-  return { custom: current.custom.slice(), names, hidden: current.hidden.slice(), order: current.order.slice() }
+  return { custom: current.custom.slice(), names, hidden: current.hidden.slice(), order: current.order.slice(), defaultCwd: current.defaultCwd }
 }
 
 function workspaceRegistryRemove(registry, workspaceKey) {
@@ -1644,6 +1651,7 @@ function workspaceRegistryRemove(registry, workspaceKey) {
     names: current.names.filter((entry) => entry.id !== id),
     hidden: current.hidden.includes(id) ? current.hidden.slice() : [...current.hidden, id],
     order: current.order.filter((key) => key !== id),
+    defaultCwd: current.defaultCwd !== '' && workspacePathKey(current.defaultCwd) === id ? '' : current.defaultCwd,
   }
 }
 
@@ -1663,7 +1671,27 @@ function workspaceRegistryReorder(registry, orderedKeys) {
     seen.add(id)
     order.push(id)
   }
-  return { custom: current.custom.slice(), names: current.names.slice(), hidden: current.hidden.slice(), order }
+  return { custom: current.custom.slice(), names: current.names.slice(), hidden: current.hidden.slice(), order, defaultCwd: current.defaultCwd }
+}
+
+function workspaceRegistrySetDefault(registry, workspaceCwd) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const raw = typeof workspaceCwd === 'string' ? workspaceCwd.trim() : ''
+  const hidden = new Set(current.hidden)
+  const defaultCwd = isUsableWorkspaceCwd(raw) && !hidden.has(workspacePathKey(raw)) ? raw : ''
+  return {
+    custom: current.custom.slice(),
+    names: current.names.slice(),
+    hidden: current.hidden.slice(),
+    order: current.order.slice(),
+    defaultCwd,
+  }
+}
+
+function workspaceDefaultNewCwd(registry, configuredDefaultCwd = '') {
+  const normalized = normalizeWorkspaceRegistry(registry)
+  if (normalized.defaultCwd !== '') return normalized.defaultCwd
+  return typeof configuredDefaultCwd === 'string' ? configuredDefaultCwd : ''
 }
 
 function workspaceRegistryHides(registry, workspaceKey) {
@@ -1691,6 +1719,8 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], 
   add(defaultCwd)
   for (const thread of Array.isArray(threads) ? threads : []) add(thread && thread.cwd)
   for (const value of Array.isArray(extraCwds) ? extraCwds : []) add(value)
+  add(reg.defaultCwd)
+  const defaultKey = workspacePathKey(reg.defaultCwd)
   const ordered = []
   const placed = new Set()
   for (const id of reg.order) {
@@ -1719,7 +1749,16 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], 
       const suffix = workspaceSuffix(item.cwd, peers)
       if (suffix !== '') text = `${base} (${suffix})`
     }
-    return { id: item.id, cwd: item.cwd, text, label: text, description: item.cwd, customName: customNames[index], autoLabel: autoLabels[index] }
+    return {
+      id: item.id,
+      cwd: item.cwd,
+      text,
+      label: text,
+      description: item.cwd,
+      customName: customNames[index],
+      autoLabel: autoLabels[index],
+      isDefault: defaultKey !== '' && defaultKey === item.id,
+    }
   })
 }
 
@@ -3660,7 +3699,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onRemove, onClose }) {
+function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetDefault, onRemove, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [renameKey, setRenameKey] = useState('')
@@ -3749,7 +3788,7 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onRemo
     open,
     onClose,
     title: '管理工作区',
-    description: '添加、重命名或移除工作区；移除只影响当前浏览器的列表，不删除对话或文件。',
+    description: '添加、重命名、移除或设为默认工作区；默认工作区用于「全部工作区」下的新对话；移除只影响当前浏览器的列表，不删除对话或文件。',
     closeLabel: '关闭',
     className: 'cdx-workspace-manager-dialog',
     contentClassName: 'cdx-workspace-manager-content',
@@ -3791,9 +3830,12 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onRemo
         const renaming = renameKey === option.id
         const first = index === 0
         const last = index === options.length - 1
+        const isDefault = option.isDefault === true
         return h('div', { key: option.id, className: 'cdx-wm-row', role: 'listitem' },
           h('div', { className: 'cdx-wm-main' },
-            h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
+            h('div', { className: 'cdx-wm-heading' },
+              h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
+              isDefault ? h('span', { className: 'cdx-wm-default-badge' }, '默认') : null),
             h('div', { className: 'cdx-wm-path', title: option.description }, option.description)),
           renaming
             ? h('div', { className: 'cdx-wm-rename' },
@@ -3839,6 +3881,14 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onRemo
                 disabled: last,
                 onClick: () => moveOption(option, 1, index),
               }),
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: `cdx-wm-action cdx-wm-default${isDefault ? ' is-default' : ''}`,
+                'data-workspace-action': 'default', 'data-workspace-key': option.id,
+                'aria-label': isDefault ? `取消默认工作区 ${option.text}` : `设为默认工作区 ${option.text}`,
+                'aria-pressed': isDefault,
+                title: isDefault ? `取消默认工作区 ${option.text}` : `设为默认工作区 ${option.text}`,
+                onClick: () => onSetDefault(option, !isDefault),
+              }, isDefault ? '取消默认' : '设为默认'),
               h(P.Button, {
                 variant: 'ghost', size: 'sm', className: 'cdx-wm-action',
                 'data-workspace-action': 'rename', 'data-workspace-key': option.id,
@@ -3985,9 +4035,12 @@ function CodexPage() {
     const storedWorkspaceCwd = loadStoredWorkspaceCwd(sidebarStorageObject())
     initialWorkspaceCwdRef.current = workspaceRegistryHides(initialWorkspaceRegistryRef.current, storedWorkspaceCwd) ? '' : storedWorkspaceCwd
   }
+  const initialNewCwd = initialWorkspaceCwdRef.current !== ''
+    ? initialWorkspaceCwdRef.current
+    : workspaceDefaultNewCwd(initialWorkspaceRegistryRef.current, '')
   const [workspaceCwd, setWorkspaceCwd] = useState(initialWorkspaceCwdRef.current)
   const workspaceCwdRef = useRef(initialWorkspaceCwdRef.current)
-  const [newCwd, setNewCwd] = useState(initialWorkspaceCwdRef.current)
+  const [newCwd, setNewCwd] = useState(initialNewCwd)
   const [workspaceRegistry, setWorkspaceRegistry] = useState(initialWorkspaceRegistryRef.current)
   const workspaceRegistryRef = useRef(initialWorkspaceRegistryRef.current)
   const [workspaceManagerOpen, setWorkspaceManagerOpen] = useState(false)
@@ -4074,7 +4127,7 @@ function CodexPage() {
   const promptNavRef = useRef({ index: null, draft: '' })
   const forgottenDraftIdsRef = useRef(new Set())
   const newSelectionRef = useRef(0)
-  const newCwdRef = useRef(initialWorkspaceCwdRef.current)
+  const newCwdRef = useRef(initialNewCwd)
   const scrollRef = useRef(null)
   const followPresentRef = useRef(true)
   const lastScrollTopRef = useRef(0)
@@ -4487,6 +4540,10 @@ function CodexPage() {
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => { saveStoredWorkspaceCwd(sidebarStorageObject(), workspaceCwd) }, [workspaceCwd])
   useEffect(() => { saveWorkspaceRegistry(sidebarStorageObject(), workspaceRegistry) }, [workspaceRegistry])
+  const defaultNewCwdFor = (registry = workspaceRegistryRef.current) => {
+    const configured = (statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || ''
+    return workspaceDefaultNewCwd(registry, configured)
+  }
   useEffect(() => {
     const id = pinFocusRequestRef.current
     if (!id) return
@@ -4511,19 +4568,25 @@ function CodexPage() {
         if (next !== workspaceCwdRef.current) {
           workspaceCwdRef.current = next
           setWorkspaceCwd(next)
-          const fallback = next !== '' ? next : ((statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || '')
+          const fallback = next !== '' ? next : defaultNewCwdFor()
           newCwdRef.current = fallback
           setNewCwd(fallback)
         }
       }
       if (event.key === WORKSPACE_REGISTRY_STORAGE_KEY || event.key === null) {
+        const previousDefault = workspaceRegistryRef.current.defaultCwd
         const nextRegistry = loadWorkspaceRegistry(sidebarStorageObject())
         workspaceRegistryRef.current = nextRegistry
         setWorkspaceRegistry(nextRegistry)
+        const defaultChanged = previousDefault !== nextRegistry.defaultCwd
         if (workspaceRegistryHides(nextRegistry, workspaceCwdRef.current)) {
           workspaceCwdRef.current = ''
           setWorkspaceCwd('')
-          const fallback = (statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || ''
+          const fallback = defaultNewCwdFor(nextRegistry)
+          newCwdRef.current = fallback
+          setNewCwd(fallback)
+        } else if (workspaceCwdRef.current === '' && defaultChanged) {
+          const fallback = defaultNewCwdFor(nextRegistry)
           newCwdRef.current = fallback
           setNewCwd(fallback)
         }
@@ -5014,8 +5077,9 @@ function CodexPage() {
   // initial cwd from config when status arrives
   useEffect(() => {
     if (status && status.config && typeof status.config.defaultCwd === 'string') {
-      setNewCwd((prev) => (prev === '' ? status.config.defaultCwd : prev))
-      newCwdRef.current = newCwdRef.current === '' ? status.config.defaultCwd : newCwdRef.current
+      const fallback = workspaceCwdRef.current === '' ? defaultNewCwdFor() : status.config.defaultCwd
+      setNewCwd((prev) => (prev === '' ? fallback : prev))
+      newCwdRef.current = newCwdRef.current === '' ? fallback : newCwdRef.current
     }
   }, [status])
 
@@ -5756,7 +5820,10 @@ function CodexPage() {
       const isPlan = collabModeRef.current === 'plan'
       const planSupported = (collabModesRef.current || []).some((m) => m && m.mode === 'plan')
       if (!threadId) {
-        const cwd = (newCwdRef.current || (statusRef.current.config && statusRef.current.config.defaultCwd) || '').trim()
+        const cwdFallback = workspaceCwdRef.current === ''
+          ? defaultNewCwdFor()
+          : ((statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || '')
+        const cwd = (newCwdRef.current || cwdFallback).trim()
         const workspaceKeyAtStart = workspacePathKey(workspaceCwdRef.current)
         const started = await rpc('thread/start', {
           ...(cwd ? { cwd } : {}),
@@ -6484,7 +6551,7 @@ function CodexPage() {
       id: WORKSPACE_ALL_OPTION_ID,
       text: '全部工作区',
       label: '全部工作区',
-      description: '显示所有工作区的会话；新对话使用默认工作目录',
+      description: '显示所有工作区的会话；新对话使用默认工作区（未设置时用默认工作目录）',
       icon: h(P.IconWorkspaceTreeOutlineRegular, { size: 15 }),
     },
     ...workspaceOptions.map((option) => ({ ...option, icon: h(P.IconFolderCloseRegular, { size: 15 }) })),
@@ -6520,12 +6587,27 @@ function CodexPage() {
     next[index] = swapped
     applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, next))
   }
+  const setDefaultManagedWorkspace = (option, makeDefault) => {
+    const next = workspaceRegistrySetDefault(workspaceRegistryRef.current, makeDefault ? option.cwd : '')
+    applyWorkspaceRegistry(next)
+    if (selectedWorkspaceKey === '') {
+      const fallback = defaultNewCwdFor(next)
+      newCwdRef.current = fallback
+      setNewCwd(fallback)
+    }
+  }
   const removeManagedWorkspace = (option) => {
-    applyWorkspaceRegistry(workspaceRegistryRemove(workspaceRegistryRef.current, option.id))
+    const next = workspaceRegistryRemove(workspaceRegistryRef.current, option.id)
+    const defaultChanged = next.defaultCwd !== workspaceRegistryRef.current.defaultCwd
+    applyWorkspaceRegistry(next)
     if (selectedWorkspaceKey === option.id) {
       workspaceCwdRef.current = ''
       setWorkspaceCwd('')
-      const fallback = (statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || ''
+      const fallback = defaultNewCwdFor(next)
+      newCwdRef.current = fallback
+      setNewCwd(fallback)
+    } else if (selectedWorkspaceKey === '' && defaultChanged) {
+      const fallback = defaultNewCwdFor(next)
       newCwdRef.current = fallback
       setNewCwd(fallback)
     }
@@ -6538,7 +6620,7 @@ function CodexPage() {
     if (id === WORKSPACE_ALL_OPTION_ID) {
       workspaceCwdRef.current = ''
       setWorkspaceCwd('')
-      const fallback = (status && status.config && status.config.defaultCwd) || ''
+      const fallback = defaultNewCwdFor()
       newCwdRef.current = fallback
       setNewCwd(fallback)
       return
@@ -6739,7 +6821,7 @@ function CodexPage() {
 
   const cwdDisplay = activeThread
     ? (typeof activeThread.cwd === 'string' && activeThread.cwd !== '' ? activeThread.cwd : '')
-    : (newCwd || (status && status.config && status.config.defaultCwd) || '')
+    : (newCwd || (workspaceCwd === '' ? defaultNewCwdFor() : ((status && status.config && status.config.defaultCwd) || '')))
   const settingsPermissionLabel = currentModeOption ? currentModeOption.text : (modeId || '未设置')
   const settingsModified = (planAvailable && collabMode === 'plan') || (modeId !== '' && modeId !== ':workspace')
   const settingsButtonTitle = `对话设置（权限：${settingsPermissionLabel}${planAvailable && collabMode === 'plan' ? '；计划模式已开启' : ''}）`
@@ -7395,6 +7477,7 @@ function CodexPage() {
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
       onMove: moveManagedWorkspace,
+      onSetDefault: setDefaultManagedWorkspace,
       onRemove: removeManagedWorkspace,
       onClose: closeWorkspaceManager,
     }) : null,
