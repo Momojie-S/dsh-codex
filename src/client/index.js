@@ -55,12 +55,17 @@ const DIFF_TRUNCATED = (total) => `已截断，共 ${total} 字符`
 
 const CSS = `
 .cdx-root { display:flex; position:relative; height:100%; min-height:0; width:100%; max-width:100%; background:var(--dsw-alias-bg-base,#fff); color:var(--dsw-alias-label-primary,#0f1115); font-family:inherit; font-size:14px; line-height:1.5; overflow:hidden; }
+.cdx-root.resizing { user-select:none; -webkit-user-select:none; cursor:col-resize; }
 .cdx-root * { box-sizing:border-box; }
 .cdx-root button, .cdx-root input, .cdx-root select, .cdx-root textarea { font-family:inherit; }
 .cdx-root button { -webkit-tap-highlight-color:transparent; }
 
 /* ---------------- inner thread list ---------------- */
-.cdx-side { width:264px; flex:none; display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1,#f9fafb)); border-right:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
+.cdx-side { width:var(--cdx-sidebar-width,264px); flex:none; display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1,#f9fafb)); border-right:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04)); }
+.cdx-side-resizer { position:absolute; top:0; bottom:0; left:calc(var(--cdx-sidebar-width,264px) - 4px); width:8px; padding:0; border:none; background:transparent; cursor:col-resize; touch-action:none; z-index:5; }
+.cdx-side-resizer::after { content:''; position:absolute; top:0; bottom:0; left:3px; width:2px; border-radius:1px; background:transparent; transition:background-color .12s ease; }
+.cdx-side-resizer:hover::after, .cdx-side-resizer:focus-visible::after, .cdx-side-resizer:active::after, .cdx-root.resizing .cdx-side-resizer::after { background:var(--dsw-alias-border-l3,rgba(0,0,0,.16)); }
+.cdx-side-resizer:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:-2px; border-radius:4px; }
 .cdx-side-head { flex:none; padding:14px 12px 8px; }
 .cdx-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 4px 10px; gap:8px; }
 .cdx-brand { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; letter-spacing:.1px; color:var(--dsw-alias-label-primary,#0f1115); }
@@ -290,7 +295,6 @@ const CSS = `
 }
 
 @media (max-width: 1000px) {
-  .cdx-side { width:220px; }
   .cdx-scroll { padding:12px 18px 10px; }
   .cdx-composer-wrap { padding:0 10px 6px; }
   .cdx-model-badge.cdx-model-badge { display:none; }
@@ -300,6 +304,7 @@ const CSS = `
   .cdx-root[data-mobile-pane="list"] .cdx-main { display:none; }
   .cdx-root[data-mobile-pane="chat"] .cdx-side { display:none; }
   .cdx-side { width:100%; border-right:none; }
+  .cdx-side-resizer { display:none; }
   .cdx-side-head { padding:12px 12px 8px; }
   .cdx-brand-row { padding:0 2px 8px; }
   .cdx-brand { font-size:16px; }
@@ -992,6 +997,60 @@ function resolveMarkdownLocalPath(value, cwd, alreadyDecoded = false) {
   }
   if (windowsBase) return `${prefix}${sep}${stack.join(sep)}`
   return `/${stack.join('/')}`
+}
+
+const SIDEBAR_WIDTH_STORAGE_KEY = 'dsh-codex-sidebar-width-v1'
+const DEFAULT_SIDEBAR_WIDTH = 264
+const MIN_SIDEBAR_WIDTH = 220
+const MAX_SIDEBAR_WIDTH = 520
+const MIN_CHAT_WIDTH = 440
+const SIDEBAR_KEYBOARD_STEP = 16
+const SIDEBAR_MOBILE_MAX_WIDTH = 760
+
+function sidebarMaxWidth(viewportWidth) {
+  const viewport = Number(viewportWidth)
+  const available = Number.isFinite(viewport) ? viewport - MIN_CHAT_WIDTH : MIN_SIDEBAR_WIDTH
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, available)))
+}
+
+function normalizeSidebarPreferredWidth(value) {
+  const parsed = Number(value)
+  const width = Number.isFinite(parsed) ? parsed : DEFAULT_SIDEBAR_WIDTH
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, width)))
+}
+
+function clampSidebarWidth(value, viewportWidth) {
+  const parsed = Number(value)
+  const width = Number.isFinite(parsed) ? parsed : DEFAULT_SIDEBAR_WIDTH
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(sidebarMaxWidth(viewportWidth), width)))
+}
+
+function sidebarStorageObject() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+function loadSidebarPreferredWidth(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return DEFAULT_SIDEBAR_WIDTH
+    const raw = storage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)
+    if (raw === null || raw === undefined || String(raw).trim() === '') return DEFAULT_SIDEBAR_WIDTH
+    return normalizeSidebarPreferredWidth(String(raw).trim())
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH
+  }
+}
+
+function saveSidebarPreferredWidth(storage, width) {
+  try {
+    if (!storage || typeof storage.setItem !== 'function') return
+    storage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(normalizeSidebarPreferredWidth(width)))
+  } catch {
+    // 存储不可用时仍可调整当前页面宽度
+  }
 }
 
 function localFileMediaUrl(path) {
@@ -2768,6 +2827,14 @@ function CodexPage() {
   const selectedServiceTierRef = useRef(initialChatPrefs.serviceTier)
   const [catalogStatus, setCatalogStatus] = useState({ phase: 'idle', message: '' })
   const catalogLoadEpochRef = useRef(0)
+  const [sidebarPreferredWidth, setSidebarPreferredWidth] = useState(() => loadSidebarPreferredWidth(sidebarStorageObject()))
+  const sidebarPreferredWidthRef = useRef(sidebarPreferredWidth)
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280))
+  const [layoutWidth, setLayoutWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280))
+  const layoutWidthRef = useRef(layoutWidth)
+  const [sidebarResizing, setSidebarResizing] = useState(false)
+  const sidebarDragRef = useRef(null)
+  const rootRef = useRef(null)
   const [modeId, setModeId] = useState(initialModeId)
   const modeIdRef = useRef(initialModeId)
   const [approvalPolicy, setApprovalPolicy] = useState(initialApprovalPolicy)
@@ -3063,6 +3130,34 @@ function CodexPage() {
   useEffect(() => { approvalPolicyRef.current = approvalPolicy }, [approvalPolicy])
   useEffect(() => { collabModeRef.current = collabMode }, [collabMode])
   useEffect(() => { modelsRef.current = models }, [models])
+  useEffect(() => { sidebarPreferredWidthRef.current = sidebarPreferredWidth }, [sidebarPreferredWidth])
+  useEffect(() => {
+    const measureLayout = () => {
+      const root = rootRef.current
+      const rect = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
+      const measured = rect && Number.isFinite(rect.width) && rect.width > 0 ? rect.width : window.innerWidth
+      const nextLayout = Math.round(measured)
+      layoutWidthRef.current = nextLayout
+      setLayoutWidth(nextLayout)
+      setViewportWidth(window.innerWidth)
+      if (window.innerWidth <= SIDEBAR_MOBILE_MAX_WIDTH && sidebarDragRef.current) {
+        sidebarDragRef.current = null
+        setSidebarResizing(false)
+        saveSidebarPreferredWidth(sidebarStorageObject(), sidebarPreferredWidthRef.current)
+      }
+    }
+    measureLayout()
+    window.addEventListener('resize', measureLayout)
+    let observer = null
+    if (typeof ResizeObserver === 'function' && rootRef.current) {
+      observer = new ResizeObserver(measureLayout)
+      observer.observe(rootRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', measureLayout)
+      if (observer) observer.disconnect()
+    }
+  }, [])
   useEffect(() => { profilesRef.current = profiles }, [profiles])
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { if (pending.length === 0) setPendingCollapsed(false) }, [pending.length])
@@ -4724,6 +4819,9 @@ function CodexPage() {
   const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
 
+  const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
+  const sidebarMax = sidebarMaxWidth(layoutWidth)
+  const sidebarWidth = clampSidebarWidth(sidebarPreferredWidth, layoutWidth)
   const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
   const catalogNotice = catalogRefreshNotice(catalogStatus)
   const displayModel = selectedModel || (activeThread && activeThread.model) || ''
@@ -4879,7 +4977,75 @@ function CodexPage() {
   ]
   const canFork = Boolean(selectedId && activeThread)
 
-  return h('div', { className: 'cdx-root', 'data-mobile-pane': pane },
+  const setSidebarWidth = (value, persist = false) => {
+    const width = clampSidebarWidth(value, layoutWidthRef.current)
+    sidebarPreferredWidthRef.current = width
+    setSidebarPreferredWidth(width)
+    if (persist) saveSidebarPreferredWidth(sidebarStorageObject(), width)
+  }
+  const pointerSidebarWidth = (event) => {
+    const root = rootRef.current
+    const left = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect().left : 0
+    return Number(event.clientX) - left
+  }
+  const startSidebarResize = (event) => {
+    if (mobileLayout || (event.button !== undefined && event.button !== 0)) return
+    if (event.preventDefault) event.preventDefault()
+    const pointerId = event.pointerId ?? 1
+    sidebarDragRef.current = { pointerId }
+    setSidebarResizing(true)
+    try {
+      if (event.currentTarget && typeof event.currentTarget.setPointerCapture === 'function') {
+        event.currentTarget.setPointerCapture(pointerId)
+      }
+    } catch { /* 合成事件或已丢失的指针无法捕获时仍使用本元素上的事件 */ }
+    setSidebarWidth(pointerSidebarWidth(event), false)
+  }
+  const moveSidebarResize = (event) => {
+    const drag = sidebarDragRef.current
+    if (!drag || drag.pointerId !== (event.pointerId ?? 1)) return
+    if (event.preventDefault) event.preventDefault()
+    setSidebarWidth(pointerSidebarWidth(event), false)
+  }
+  const finishSidebarResize = (event) => {
+    const drag = sidebarDragRef.current
+    if (!drag || drag.pointerId !== (event.pointerId ?? 1)) return
+    if (event.type !== 'pointercancel') setSidebarWidth(pointerSidebarWidth(event), false)
+    sidebarDragRef.current = null
+    setSidebarResizing(false)
+    try {
+      if (event.currentTarget && typeof event.currentTarget.releasePointerCapture === 'function') {
+        event.currentTarget.releasePointerCapture(drag.pointerId)
+      }
+    } catch { /* 浏览器可能已自动释放指针捕获 */ }
+    saveSidebarPreferredWidth(sidebarStorageObject(), sidebarPreferredWidthRef.current)
+  }
+  const handleSidebarCaptureLoss = (event) => {
+    const drag = sidebarDragRef.current
+    if (!drag || drag.pointerId !== (event.pointerId ?? 1)) return
+    sidebarDragRef.current = null
+    setSidebarResizing(false)
+    saveSidebarPreferredWidth(sidebarStorageObject(), sidebarPreferredWidthRef.current)
+  }
+  const resizeSidebarFromKeyboard = (event) => {
+    if (mobileLayout) return
+    const widths = {
+      ArrowLeft: sidebarWidth - SIDEBAR_KEYBOARD_STEP,
+      ArrowRight: sidebarWidth + SIDEBAR_KEYBOARD_STEP,
+      Home: MIN_SIDEBAR_WIDTH,
+      End: sidebarMax,
+    }
+    if (!(event.key in widths)) return
+    if (event.preventDefault) event.preventDefault()
+    setSidebarWidth(widths[event.key], true)
+  }
+
+  return h('div', {
+    className: `cdx-root${sidebarResizing ? ' resizing' : ''}`,
+    'data-mobile-pane': pane,
+    ref: rootRef,
+    style: { '--cdx-sidebar-width': `${sidebarWidth}px` },
+  },
     h('style', null, CSS),
     // ---- side ----
     h('aside', { className: 'cdx-side' },
@@ -4971,6 +5137,24 @@ function CodexPage() {
           }, threadsLoadingMore ? '加载中…' : (loadMoreError ? '重试加载更多' : '加载更多会话')) : null) : null),
       h('div', { className: 'cdx-side-foot', title: (status && status.codexHome) || '' },
         status && status.config && status.config.appServerUrl ? status.config.appServerUrl : '未配置服务地址')),
+    !mobileLayout ? h('div', {
+      className: 'cdx-side-resizer',
+      role: 'separator',
+      'aria-orientation': 'vertical',
+      'aria-label': '调整会话列表宽度',
+      'aria-valuemin': MIN_SIDEBAR_WIDTH,
+      'aria-valuemax': sidebarMax,
+      'aria-valuenow': sidebarWidth,
+      'aria-valuetext': `${sidebarWidth} 像素`,
+      tabIndex: 0,
+      title: '拖动调整会话列表宽度（方向键微调）',
+      onPointerDown: startSidebarResize,
+      onPointerMove: moveSidebarResize,
+      onPointerUp: finishSidebarResize,
+      onPointerCancel: finishSidebarResize,
+      onLostPointerCapture: handleSidebarCaptureLoss,
+      onKeyDown: resizeSidebarFromKeyboard,
+    }) : null,
     // ---- main ----
     h('section', { className: 'cdx-main' },
       h('header', { className: 'cdx-header' },
