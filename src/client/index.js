@@ -4448,6 +4448,21 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
 }
 
 function ConfirmLogoutDialog({ open, busy, unavailable, onCancel, onConfirm }) {
+  const descriptionRef = useRef(null)
+  const descriptionId = 'cdx-logout-description'
+  useEffect(() => {
+    if (!open) return undefined
+    const description = descriptionRef.current
+    const dialog = description && typeof description.closest === 'function' ? description.closest('[role="dialog"]') : null
+    if (!dialog) return undefined
+    const previous = dialog.getAttribute('aria-describedby')
+    const describedBy = previous && previous !== descriptionId ? `${previous} ${descriptionId}` : descriptionId
+    dialog.setAttribute('aria-describedby', describedBy)
+    return () => {
+      if (previous === null) dialog.removeAttribute('aria-describedby')
+      else dialog.setAttribute('aria-describedby', previous)
+    }
+  }, [open])
   return h(P.Modal, {
     open,
     onClose: busy ? () => {} : onCancel,
@@ -4457,7 +4472,7 @@ function ConfirmLogoutDialog({ open, busy, unavailable, onCancel, onConfirm }) {
       h(P.Button, { key: 'cancel', variant: 'outline', size: 'md', disabled: busy, onClick: onCancel }, '取消'),
       h(P.Button, { key: 'logout', variant: 'primary', size: 'md', className: 'cdx-danger-primary', disabled: busy || unavailable, onClick: onConfirm }, busy ? '正在退出…' : '退出登录'),
     ],
-  }, h('div', { className: 'cdx-approval-text' }, '退出登录会清除 Codex 服务端保存的所有登录凭据，并需要重新登录才能继续使用账户。历史对话仍可查看。'))
+  }, h('div', { id: descriptionId, ref: descriptionRef, className: 'cdx-approval-text' }, '退出登录会清除 Codex 服务端保存的所有登录凭据，并需要重新登录才能继续使用账户。历史对话仍可查看。'))
 }
 
 function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentWorkspaceId = '', canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onRestoreAll, onResetOrder, onClose, renderFactorySlot }) {
@@ -5436,6 +5451,7 @@ function CodexPage({ renderFactorySlot } = {}) {
   const copyRequestEpochRef = useRef(0)
   const copyIdRequestEpochRef = useRef(0)
   const copyMountedRef = useRef(true)
+  const accountMessageRef = useRef(null)
   const cwdNotifySeqRef = useRef(0)
   const cwdNotifyRef = useRef({ threadId: null, cwd: '' })
   const [threadActionBusy, setThreadActionBusy] = useState(false)
@@ -5988,6 +6004,12 @@ function CodexPage({ renderFactorySlot } = {}) {
     saveStoredTurnModels(turnModelsRef.current)
     setTurnModelsVersion((value) => value + 1)
   }, [activeThread])
+  useEffect(() => {
+    if (!settingsOpen || !codexAccount.state.message) return
+    const node = accountMessageRef.current
+    if (!node || typeof node.scrollIntoView !== 'function') return
+    try { node.scrollIntoView({ block: 'nearest' }) } catch { /* 忽略滚动失败 */ }
+  }, [settingsOpen, codexAccount.state.message])
 
   const applyThreadResult = useCallback((result) => {
     const rec = asRecord(result)
@@ -9271,7 +9293,7 @@ function CodexPage({ renderFactorySlot } = {}) {
             title: '取消本次登录',
             onClick: () => { void codexAccount.cancel() },
           }, '取消登录')) : null,
-        h('p', { className: 'cdx-account-message', role: 'status', 'aria-live': 'polite' }, accountView.message)),
+        h('p', { className: 'cdx-account-message', ref: accountMessageRef, role: 'status', 'aria-live': 'polite' }, accountView.message)),
     ])) : null,
     newCwdDirectory.flow,
     workspaceManagerOpen ? h(WorkspaceManagerDialog, {
