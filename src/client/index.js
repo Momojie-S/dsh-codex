@@ -325,11 +325,20 @@ const CSS = `
 .cdx-picker-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-picker-chevron { flex:none; opacity:.65; transition:transform .12s ease; }
 .cdx-picker-chevron.open { transform:rotate(180deg); }
-.cdx-plan-btn.cdx-plan-btn { height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; }
-.cdx-plan-btn.active.cdx-plan-btn { color:var(--dsw-alias-state-business-primary,#4176e6); border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); }
-.cdx-cwd-chip { display:inline-flex; align-items:center; gap:4px; height:28px; min-width:0; max-width:120px; padding:0 8px; border-radius:10px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; font-family:inherit; cursor:pointer; }
-.cdx-cwd-chip:disabled { opacity:.45; cursor:default; }
-.cdx-cwd-chip-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-settings-btn.cdx-settings-btn { flex:none; height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-settings-btn.active.cdx-settings-btn { color:var(--dsw-alias-state-business-primary,#4176e6); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 8%, transparent); box-shadow:inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 45%, transparent); }
+.cdx-settings-dialog.cdx-settings-dialog { max-height:100%; }
+.cdx-settings-content.cdx-settings-content { min-height:0; overflow:hidden; }
+.cdx-settings-content.cdx-settings-content > :last-child { flex:1 1 auto; min-height:0; overflow-y:auto; }
+.cdx-settings-body { display:flex; flex-direction:column; min-width:0; }
+.cdx-settings-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 14px; padding:11px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
+.cdx-settings-row:last-child { border-bottom:none; }
+.cdx-settings-row-text { flex:1 1 190px; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.cdx-settings-row-title { font-size:13px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-settings-row-desc { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
+.cdx-settings-row-control { flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; max-width:100%; }
+.cdx-settings-row-stack .cdx-settings-row-control { flex:1 1 100%; justify-content:flex-start; }
+.cdx-settings-cwd-btn.cdx-settings-cwd-btn { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
 .cdx-dialog-body { display:flex; flex-direction:column; gap:8px; min-width:0; width:100%; }
 .cdx-cwd-input { display:flex; width:100%; height:36px; }
 .cdx-cwd-input input { width:100%; font-size:14px; }
@@ -337,6 +346,7 @@ const CSS = `
 .cdx-dialog-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); }
 .cdx-cwd-field { display:flex; flex:1; min-width:120px; max-width:340px; }
 .cdx-cwd-field input { font-size:12px; }
+.cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; min-width:0; max-width:none; height:38px; }
 .cdx-composer-send { flex:none; display:flex; align-items:center; }
 .cdx-send.cdx-send { flex:none; width:36px; height:36px; min-width:36px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--dsw-alias-label-primary,#0f1115); color:var(--dsw-alias-bg-base,#fff); border:none; }
 .cdx-send.cdx-send:disabled { opacity:.28; cursor:default; }
@@ -353,7 +363,6 @@ const CSS = `
   .cdx-thread-pinbtn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-thread-pinbtn.pinned:hover { color:var(--dsw-alias-state-business-primary,#4176e6); }
   .cdx-picker-trigger:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
-  .cdx-cwd-chip:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
   .cdx-jump-bottom.cdx-jump-bottom:not(:disabled):hover { background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#0f1115); border-color:var(--dsw-alias-border-l2,rgba(0,0,0,.12)); }
   .cdx-msg-action.cdx-msg-action:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
   .cdx-option:hover { border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.12)); }
@@ -428,12 +437,14 @@ const CSS = `
   .cdx-composer-meta { gap:5px 6px; }
   .cdx-picker-trigger { height:34px; padding:0 9px; font-size:13px; border-radius:10px; }
   .cdx-picker-label { max-width:132px; }
-  .cdx-plan-btn.cdx-plan-btn { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
-  .cdx-cwd-field { flex:1 1 100%; max-width:none; order:10; min-width:0; height:40px; padding:0 10px; }
+  .cdx-settings-btn.cdx-settings-btn { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
+  .cdx-settings-row { padding:10px 0; }
+  .cdx-settings-row-control .cdx-picker-trigger { max-width:100%; }
+  .cdx-settings-cwd-btn.cdx-settings-cwd-btn { height:34px; min-height:34px; padding:0 14px; font-size:13px; }
+  .cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; max-width:none; min-width:0; height:40px; padding:0 10px; }
   .cdx-cwd-field input { align-self:stretch; height:100%; font-size:16px; }
   .cdx-question-input { height:40px; padding:0 10px; }
   .cdx-question-input input { align-self:stretch; height:100%; font-size:16px; }
-  .cdx-cwd-chip { max-width:100%; order:10; height:34px; padding:0 9px; font-size:13px; }
   .cdx-cwd-input { height:40px; }
   .cdx-cwd-input input { font-size:16px; }
   .cdx-send.cdx-send { width:40px; height:40px; min-width:40px; }
@@ -3353,6 +3364,14 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
+function SettingsRow({ title, description, children, stacked, className }) {
+  return h('div', { className: `cdx-settings-row${stacked ? ' cdx-settings-row-stack' : ''}${className ? ' ' + className : ''}` },
+    h('div', { className: 'cdx-settings-row-text' },
+      h('div', { className: 'cdx-settings-row-title' }, title),
+      description ? h('div', { className: 'cdx-settings-row-desc' }, description) : null),
+    children ? h('div', { className: 'cdx-settings-row-control' }, children) : null)
+}
+
 function ThreadActionsMenu({ onRename, onFork, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const items = [
@@ -3525,6 +3544,7 @@ function CodexPage() {
   const [pane, setPane] = useState('list')
   const [renameOpen, setRenameOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [cwdOpen, setCwdOpen] = useState(false)
   const [cwdDialogId, setCwdDialogId] = useState(null)
   const [cwdInitial, setCwdInitial] = useState('')
@@ -6065,6 +6085,9 @@ function CodexPage() {
   const cwdDisplay = activeThread
     ? (typeof activeThread.cwd === 'string' && activeThread.cwd !== '' ? activeThread.cwd : '')
     : (newCwd || (status && status.config && status.config.defaultCwd) || '')
+  const settingsPermissionLabel = currentModeOption ? currentModeOption.text : (modeId || '未设置')
+  const settingsModified = (planAvailable && collabMode === 'plan') || (modeId !== '' && modeId !== ':workspace')
+  const settingsButtonTitle = `对话设置（权限：${settingsPermissionLabel}${planAvailable && collabMode === 'plan' ? '；计划模式已开启' : ''}）`
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds])
   const hiddenToolActivitySet = useMemo(() => new Set(hiddenToolActivityIds), [hiddenToolActivityIds])
   const pendingThreadCounts = useMemo(() => {
@@ -6573,22 +6596,6 @@ function CodexPage() {
                   icon: h(P.IconPaperclipOutlineRegular, { size: 15 }),
                   onClick: () => { if (fileInputRef.current) fileInputRef.current.click() },
                 }, '附件'),
-                permissionOptions.length > 0 ? h(MenuPicker, {
-                  value: modeId,
-                  options: permissionOptions,
-                  onChange: handleModeChange,
-                  icon: currentModeOption ? currentModeOption.triggerIcon : permissionVisual(modeId, null).triggerIcon,
-                  ariaLabel: `权限模式，当前：${currentModeOption ? currentModeOption.text : modeId}`,
-                }) : null,
-                planAvailable ? h(P.Button, {
-                  variant: 'ghost', size: 'sm',
-                  className: `cdx-plan-btn${collabMode === 'plan' ? ' active' : ''}`,
-                  icon: h(P.IconPlanOutlineRegular, { size: 16 }),
-                  'aria-pressed': collabMode === 'plan',
-                  title: collabMode === 'plan' ? '计划模式：先澄清需求并制定计划，不直接执行' : '切换到计划模式',
-                  disabled: !selectedModel,
-                  onClick: togglePlanMode,
-                }, '计划') : null,
                 modelOptions.length > 0 ? h(MenuPicker, {
                   value: selectedModel,
                   options: modelOptions,
@@ -6598,53 +6605,16 @@ function CodexPage() {
                   triggerClassName: 'cdx-model-trigger',
                   footer: modelCatalogFooter,
                 }) : null,
-                effortOptions.length > 0 ? h(MenuPicker, {
-                  value: selectedEffort,
-                  options: effortOptions,
-                  onChange: handleEffortChange,
-                  icon: h(P.IconThinkOutlineRegular, { size: 14 }),
-                  ariaLabel: `推理强度，当前：${effortLabel(selectedEffort)}`,
-                  display: effortLabel(selectedEffort),
-                  triggerClassName: 'cdx-effort-trigger',
-                }) : null,
-                h(MenuPicker, {
-                  value: selectedSummary,
-                  options: reasoningSummaryOptions(),
-                  onChange: handleSummaryChange,
-                  icon: h(P.IconWrapLinesOutlineRegular, { size: 14 }),
-                  ariaLabel: `推理摘要，当前：${reasoningSummaryLabel(selectedSummary)}`,
-                  display: reasoningSummaryLabel(selectedSummary),
-                  triggerClassName: 'cdx-summary-trigger',
-                }),
-                modelOptions.length > 0 || selectedModel ? h(MenuPicker, {
-                  value: selectedServiceTier,
-                  options: serviceTierOptions,
-                  onChange: handleServiceTierChange,
-                  icon: h(P.IconGaugeOutlineRegular, { size: 14 }),
-                  ariaLabel: `服务档位，当前：${serviceTierLabel}`,
-                  display: serviceTierLabel,
-                  triggerClassName: 'cdx-service-tier-trigger',
-                }) : null,
-                activeThread
-                  ? (cwdDisplay ? h('button', {
-                    type: 'button',
-                    className: 'cdx-cwd-chip',
-                    title: `修改此对话后续回合的工作目录（当前：${cwdDisplay}）`,
-                    'aria-label': `修改工作目录，当前：${cwdDisplay}`,
-                    disabled: cwdSaving,
-                    onClick: openCwdDialog,
-                  },
-                    h(P.IconFolderOpenRegular, { size: 14 }),
-                    h('span', { className: 'cdx-cwd-chip-text' }, cwdDisplay)) : null)
-                  : h(P.Input, {
-                    className: 'cdx-cwd-field',
-                    icon: h(P.IconFolderOpenRegular, { size: 16 }),
-                    value: newCwd,
-                    placeholder: '工作目录（默认用户主目录）',
-                    title: '新对话的工作目录',
-                    'aria-label': '新对话的工作目录',
-                    onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
-                  })),
+                h(P.Button, {
+                  variant: 'ghost', size: 'sm',
+                  className: `cdx-settings-btn${settingsModified ? ' active' : ''}`,
+                  icon: h(P.IconSlidersTwoOutlineRegular, { size: 15 }),
+                  'aria-label': '对话设置',
+                  'aria-haspopup': 'dialog',
+                  'aria-expanded': settingsOpen,
+                  title: settingsButtonTitle,
+                  onClick: () => setSettingsOpen(true),
+                }, '设置')),
               h('div', { className: 'cdx-composer-send' },
                 turnRunning && draft.trim() === '' && attachments.length === 0
                   ? h(P.Button, {
@@ -6664,6 +6634,86 @@ function CodexPage() {
                     onClick: () => { void handleSend() },
                   })))),
           h('div', { className: 'cdx-composer-foot' }, 'Enter 发送（运行中则追加指令）· Shift+Enter 换行 · 会话与历史由 Codex 保存')))),
+    settingsOpen ? h(P.Modal, {
+      open: true,
+      onClose: () => setSettingsOpen(false),
+      title: '对话设置',
+      description: '修改会立即用于后续回合；模型仍在输入框旁切换。',
+      closeLabel: '关闭',
+      className: 'cdx-settings-dialog',
+      contentClassName: 'cdx-settings-content',
+      footer: [
+        h(P.Button, { key: 'done', variant: 'primary', size: 'md', onClick: () => setSettingsOpen(false) }, '完成'),
+      ],
+    }, h('div', { className: 'cdx-settings-body' }, [
+      permissionOptions.length > 0 ? h(SettingsRow, {
+        key: 'permission', title: '权限模式', description: '决定 Codex 可读取、修改文件或执行命令的范围。',
+      }, h(MenuPicker, {
+        value: modeId,
+        options: permissionOptions,
+        onChange: handleModeChange,
+        icon: currentModeOption ? currentModeOption.triggerIcon : permissionVisual(modeId, null).triggerIcon,
+        ariaLabel: `权限模式，当前：${currentModeOption ? currentModeOption.text : modeId}`,
+        side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
+      })) : null,
+      planAvailable ? h(SettingsRow, {
+        key: 'plan', title: '计划模式', description: '先澄清需求并制定计划，不直接执行。',
+      }, h(P.Switch, {
+        checked: collabMode === 'plan',
+        label: '计划模式',
+        disabled: !selectedModel,
+        title: collabMode === 'plan' ? '计划模式：先澄清需求并制定计划，不直接执行' : '切换到计划模式',
+        onChange: (next) => { if (next !== (collabMode === 'plan')) togglePlanMode() },
+      })) : null,
+      effortOptions.length > 0 ? h(SettingsRow, {
+        key: 'effort', title: '推理强度', description: '控制当前模型用于推理的强度。',
+      }, h(MenuPicker, {
+        value: selectedEffort, options: effortOptions, onChange: handleEffortChange,
+        icon: h(P.IconThinkOutlineRegular, { size: 14 }),
+        ariaLabel: `推理强度，当前：${effortLabel(selectedEffort)}`,
+        display: effortLabel(selectedEffort),
+        side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
+      })) : null,
+      h(SettingsRow, {
+        key: 'summary', title: '推理摘要', description: '控制回复中展示的推理摘要详细程度。',
+      }, h(MenuPicker, {
+        value: selectedSummary, options: reasoningSummaryOptions(), onChange: handleSummaryChange,
+        icon: h(P.IconWrapLinesOutlineRegular, { size: 14 }),
+        ariaLabel: `推理摘要，当前：${reasoningSummaryLabel(selectedSummary)}`,
+        display: reasoningSummaryLabel(selectedSummary),
+        side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
+      })),
+      modelOptions.length > 0 || selectedModel ? h(SettingsRow, {
+        key: 'serviceTier', title: '服务档位', description: '选择服务端支持的响应速度档位。',
+      }, h(MenuPicker, {
+        value: selectedServiceTier, options: serviceTierOptions, onChange: handleServiceTierChange,
+        icon: h(P.IconGaugeOutlineRegular, { size: 14 }),
+        ariaLabel: `服务档位，当前：${serviceTierLabel}`,
+        display: serviceTierLabel,
+        side: 'bottom', align: 'end', triggerClassName: 'cdx-settings-picker',
+      })) : null,
+      activeThread
+        ? h(SettingsRow, {
+          key: 'cwd', title: '工作目录', description: cwdDisplay || '未设置',
+        }, cwdDisplay ? h(P.Button, {
+          variant: 'outline', size: 'sm', className: 'cdx-settings-cwd-btn',
+          'aria-label': `修改工作目录，当前：${cwdDisplay}`,
+          title: `修改此对话后续回合的工作目录（当前：${cwdDisplay}）`,
+          disabled: cwdSaving,
+          onClick: () => { setSettingsOpen(false); openCwdDialog() },
+        }, '更改…') : null)
+        : h(SettingsRow, {
+          key: 'cwd-new', title: '工作目录', description: '新对话使用的工作目录；留空使用默认目录。', stacked: true,
+        }, h(P.Input, {
+          className: 'cdx-cwd-field cdx-settings-cwd-field',
+          icon: h(P.IconFolderOpenRegular, { size: 16 }),
+          value: newCwd,
+          placeholder: '工作目录（默认用户主目录）',
+          title: '新对话的工作目录',
+          'aria-label': '新对话的工作目录',
+          onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
+        })),
+    ])) : null,
     cwdOpen ? h(CwdDialog, {
       initial: cwdInitial,
       busy: cwdSaving,
