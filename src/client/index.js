@@ -14,6 +14,7 @@
 const react = require('react')
 const P = require('@deepseek-ai/dsh-client-ui-primitives')
 const { createElement: h, useState, useEffect, useRef, useCallback, useMemo, Component } = react
+const useLayoutEffect = react.useLayoutEffect || react.useEffect
 
 const API = '/api/plugin-codex'
 const inject = ['slots']
@@ -132,9 +133,34 @@ const CSS = `
 .cdx-terminal-wrap .cdx-card-meta + .cdx-terminal { margin-top:0; }
 .cdx-web-wrap { margin-top:16px; min-width:0; }
 .cdx-web-wrap .cdx-card-meta + .cdx-web-block { margin-top:0; }
-.cdx-markdown { min-width:0; }
+.cdx-markdown { position:relative; min-width:0; --cdx-table-modal-inset:24px; --cdx-table-modal-header-h:48px; }
 .cdx-markdown img[data-cdx-image-link] { cursor:pointer; }
 .cdx-markdown img[data-cdx-image-link]:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:2px; border-radius:4px; }
+.cdx-markdown div[data-cdx-table-index] { position:relative; margin:14px 0; padding:44px 0 0; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:thin; -webkit-overflow-scrolling:touch; }
+.cdx-markdown div[data-cdx-table-index] table { margin:0; }
+.cdx-markdown div[data-cdx-table-index] th { background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-1,#fff)); }
+.cdx-markdown div[data-cdx-table-index] th:first-child, .cdx-markdown div[data-cdx-table-index] td:first-child { padding-left:16px; }
+.cdx-markdown div[data-cdx-table-index] th:last-child, .cdx-markdown div[data-cdx-table-index] td:last-child { padding-right:16px; }
+.cdx-markdown div[data-cdx-table-index]:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:-2px; }
+.cdx-table-overlay { position:absolute; inset:0; z-index:2; pointer-events:none; }
+.cdx-markdown.cdx-table-expanded .cdx-table-overlay { display:none; }
+.cdx-table-toolbar { position:absolute; height:44px; display:flex; align-items:center; gap:10px; padding:0 8px 0 14px; pointer-events:none; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-table-count { flex:none; white-space:nowrap; }
+.cdx-table-hint { min-width:0; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-table-expand.cdx-table-expand { flex:none; margin-left:auto; height:30px; min-height:30px; padding:0 10px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-secondary,#61666b); pointer-events:auto; }
+.cdx-table-expand.cdx-table-expand:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:1px; }
+@media (hover: hover) {
+  .cdx-table-expand.cdx-table-expand:not(:disabled):hover { color:var(--dsw-alias-label-primary,#0f1115); background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+}
+.cdx-table-shadow { position:absolute; width:16px; pointer-events:none; z-index:3; }
+.cdx-table-shadow-start { background:linear-gradient(to right, rgba(15,17,21,.14), transparent); border-radius:0 0 0 12px; }
+.cdx-table-shadow-end { background:linear-gradient(to left, rgba(15,17,21,.14), transparent); border-radius:0 0 12px 0; }
+.cdx-table-modal-backdrop { position:fixed; inset:0; z-index:1100; background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.32)); }
+.cdx-markdown div[data-cdx-table-index][data-cdx-table-expanded="true"] { position:fixed; inset:var(--cdx-table-modal-inset,24px); z-index:1101; width:auto; height:auto; max-width:none; margin:0; padding-top:var(--cdx-table-modal-header-h,48px); overflow:auto; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:14px; background:var(--dsw-alias-bg-layer-2,#fff); box-shadow:var(--dsw-elevation-prominent,0 12px 40px rgba(0,0,0,.18)); }
+.cdx-markdown div[data-cdx-table-index][data-cdx-table-expanded="true"] thead th { position:sticky; top:0; z-index:2; background:var(--dsw-alias-bg-layer-2,#fff); }
+.cdx-table-modal-header { position:fixed; top:var(--cdx-table-modal-inset,24px); left:var(--cdx-table-modal-inset,24px); right:var(--cdx-table-modal-inset,24px); z-index:1102; height:var(--cdx-table-modal-header-h,48px); display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 12px 0 16px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-bottom:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06)); border-radius:14px 14px 0 0; background:var(--dsw-alias-bg-layer-2,#fff); }
+.cdx-table-modal-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-table-modal-close.cdx-table-modal-close { flex:none; height:34px; min-height:34px; padding:0 12px; font-size:13px; border-radius:9px; }
 .cdx-msg-actions { display:flex; align-items:center; gap:2px; margin-top:4px; }
 .cdx-msg-action.cdx-msg-action { height:26px; min-height:26px; padding:0 8px; font-size:12px; line-height:18px; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); gap:4px; }
 .cdx-msg-error { margin-top:12px; padding:10px 14px; border-radius:12px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, transparent); color:var(--dsw-alias-state-error-primary,#d64545); font-size:13px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -319,6 +345,10 @@ const CSS = `
   .cdx-option { min-height:46px; }
   .cdx-question-input input { font-size:16px; }
   .cdx-approvals .cdx-approval-btn { flex:1 1 auto; }
+  .cdx-markdown { --cdx-table-modal-inset:8px; --cdx-table-modal-header-h:56px; }
+  .cdx-table-toolbar { padding:0 8px 0 12px; }
+  .cdx-table-expand.cdx-table-expand { height:36px; min-height:36px; padding:0 12px; font-size:13px; }
+  .cdx-table-modal-close.cdx-table-modal-close { height:40px; min-height:40px; }
 }
 
 @media (hover: none) {
@@ -1173,8 +1203,47 @@ function DisclosureCard({ icon, title, sub, badge, tone, defaultOpen = false, ch
     }, open ? h('div', { className: 'cdx-tool-body' }, children) : undefined))
 }
 
+// ---------------------------------------------------------------- markdown table helpers
+
+const TABLE_TOOLBAR_HEIGHT = 44
+
+function tableColumnCount(table) {
+  const rows = table && table.rows
+  const first = rows && rows.length > 0 ? rows[0] : null
+  const cells = first && first.cells
+  return cells ? cells.length : 0
+}
+
+function tableOverflowState(scrollWidth, clientWidth, scrollLeft) {
+  const max = Math.max(0, Number(scrollWidth || 0) - Number(clientWidth || 0))
+  const left = Math.max(0, Math.abs(Number(scrollLeft || 0)))
+  const scrollable = max > 1
+  return { scrollable, hasStart: scrollable && left > 1, hasEnd: scrollable && left < max - 1 }
+}
+
+function sameTableInfos(a, b) {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]
+    const y = b[i]
+    if (!x || !y) return false
+    if (x.index !== y.index || x.columns !== y.columns || x.top !== y.top || x.left !== y.left || x.width !== y.width || x.height !== y.height || x.scrollable !== y.scrollable || x.hasStart !== y.hasStart || x.hasEnd !== y.hasEnd) return false
+  }
+  return true
+}
+
 function MarkdownContent({ text, streaming = false, variant, cwd }) {
   const containerRef = useRef(null)
+  const expandedHeaderRef = useRef(null)
+  const [tableInfos, setTableInfos] = useState([])
+  const [expandedTable, setExpandedTable] = useState(null)
+  const tableScrollPositionsRef = useRef(new Map())
+  const tableWrapperNodesRef = useRef(new Map())
+  const savedOuterScrollRef = useRef(null)
+  const expandedMainScrollRef = useRef(null)
+  const returnFocusTableRef = useRef(null)
+  const refreshTablesRef = useRef(() => {})
   const pathImages = useMemo(() => ({
     resolve: (value) => {
       const path = resolveMarkdownLocalPath(value, cwd)
@@ -1240,6 +1309,271 @@ function MarkdownContent({ text, streaming = false, variant, cwd }) {
     }
   }, [])
 
+  const refreshTables = () => {
+    const root = containerRef.current
+    if (!root || typeof document === 'undefined') return
+    const rootRect = root.getBoundingClientRect()
+    const wrappers = []
+    for (const table of root.querySelectorAll('table')) {
+      if (table.closest && table.closest('.katex')) continue
+      const wrapper = table.parentElement
+      if (!wrapper || wrapper === root) continue
+      wrappers.push({ table, wrapper })
+    }
+    const infos = []
+    let expandedStillExists = false
+    for (let index = 0; index < wrappers.length; index += 1) {
+      const { table, wrapper } = wrappers[index]
+      const columns = tableColumnCount(table)
+      wrapper.setAttribute('data-cdx-table-index', String(index))
+      const isExpanded = expandedTable === index
+      if (isExpanded) expandedStillExists = true
+      if (isExpanded) {
+        wrapper.setAttribute('data-cdx-table-expanded', 'true')
+        wrapper.setAttribute('role', 'dialog')
+        wrapper.setAttribute('aria-modal', 'true')
+        wrapper.setAttribute('aria-label', '放大表格')
+        wrapper.setAttribute('tabindex', '0')
+      } else {
+        wrapper.removeAttribute('data-cdx-table-expanded')
+        wrapper.removeAttribute('aria-modal')
+        wrapper.removeAttribute('aria-label')
+      }
+      if (tableWrapperNodesRef.current.get(index) !== wrapper) {
+        const savedLeft = tableScrollPositionsRef.current.get(index)
+        if (typeof savedLeft === 'number' && savedLeft > 0) wrapper.scrollLeft = savedLeft
+      }
+      tableWrapperNodesRef.current.set(index, wrapper)
+      const state = tableOverflowState(wrapper.scrollWidth, wrapper.clientWidth, wrapper.scrollLeft)
+      if (!isExpanded) {
+        if (state.scrollable) {
+          wrapper.setAttribute('role', 'region')
+          wrapper.setAttribute('aria-label', `表格，${columns} 列，可横向滚动`)
+          wrapper.setAttribute('tabindex', '0')
+        } else {
+          wrapper.removeAttribute('role')
+          if (wrapper.classList && wrapper.classList.contains('md-table-wide')) wrapper.setAttribute('tabindex', '0')
+          else wrapper.removeAttribute('tabindex')
+        }
+      }
+      tableScrollPositionsRef.current.set(index, wrapper.scrollLeft)
+      let top = 0
+      let left = 0
+      let width = 0
+      let height = 0
+      if (!isExpanded) {
+        const rect = wrapper.getBoundingClientRect()
+        top = Math.round(rect.top - rootRect.top)
+        left = Math.round(rect.left - rootRect.left)
+        width = Math.round(rect.width)
+        height = Math.round(rect.height)
+      }
+      infos.push({ index, columns, top, left, width, height, scrollable: state.scrollable, hasStart: state.hasStart, hasEnd: state.hasEnd })
+    }
+    for (const key of [...tableScrollPositionsRef.current.keys()]) {
+      if (key >= wrappers.length) tableScrollPositionsRef.current.delete(key)
+    }
+    for (const key of [...tableWrapperNodesRef.current.keys()]) {
+      if (key >= wrappers.length) tableWrapperNodesRef.current.delete(key)
+    }
+    if (expandedTable !== null && !expandedStillExists) {
+      returnFocusTableRef.current = null
+      expandedMainScrollRef.current = null
+      setExpandedTable(null)
+    }
+    setTableInfos((prev) => sameTableInfos(prev, infos) ? prev : infos)
+  }
+  refreshTablesRef.current = refreshTables
+
+  useLayoutEffect(() => {
+    refreshTablesRef.current()
+  })
+
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root || typeof document === 'undefined') return undefined
+    const refresh = () => refreshTablesRef.current()
+    const onScrollCapture = (event) => {
+      const target = event.target
+      if (!target || typeof target.getAttribute !== 'function' || target.getAttribute('data-cdx-table-index') === null) return
+      const index = Number(target.getAttribute('data-cdx-table-index'))
+      if (Number.isInteger(index)) tableScrollPositionsRef.current.set(index, target.scrollLeft)
+      refresh()
+    }
+    root.addEventListener('scroll', onScrollCapture, true)
+    window.addEventListener('resize', refresh)
+    let observer = null
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(refresh)
+      observer.observe(root)
+    }
+    refresh()
+    return () => {
+      if (observer) observer.disconnect()
+      window.removeEventListener('resize', refresh)
+      root.removeEventListener('scroll', onScrollCapture, true)
+    }
+  }, [])
+
+  useEffect(() => () => {
+    const saved = savedOuterScrollRef.current
+    if (saved && saved.el) saved.el.style.overflowY = saved.overflowY
+    savedOuterScrollRef.current = null
+    expandedMainScrollRef.current = null
+    tableWrapperNodesRef.current.clear()
+  }, [])
+
+  const openExpandedTable = useCallback((index) => {
+    const root = containerRef.current
+    if (!root) return
+    const outer = typeof root.closest === 'function' ? root.closest('.cdx-scroll') : null
+    if (outer && !savedOuterScrollRef.current) {
+      savedOuterScrollRef.current = { el: outer, top: outer.scrollTop, overflowY: outer.style.overflowY }
+      outer.style.overflowY = 'hidden'
+    }
+    const wrapper = root.querySelector(`[data-cdx-table-index="${index}"]`)
+    expandedMainScrollRef.current = { index, left: wrapper ? wrapper.scrollLeft : 0 }
+    returnFocusTableRef.current = index
+    setExpandedTable(index)
+  }, [])
+
+  const closeExpandedTable = useCallback(() => {
+    setExpandedTable(null)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (expandedTable !== null) {
+      const root = containerRef.current
+      const wrapper = root ? root.querySelector(`[data-cdx-table-index="${expandedTable}"]`) : null
+      if (wrapper && wrapper.scrollTop !== 0) wrapper.scrollTop = 0
+      const header = expandedHeaderRef.current
+      const closeButton = header ? header.querySelector('button') : null
+      if (closeButton && typeof closeButton.focus === 'function') {
+        try { closeButton.focus({ preventScroll: true }) } catch { /* 忽略焦点失败 */ }
+      }
+      return
+    }
+    const restoredTable = expandedMainScrollRef.current
+    expandedMainScrollRef.current = null
+    if (restoredTable) {
+      const root = containerRef.current
+      const wrapper = root ? root.querySelector(`[data-cdx-table-index="${restoredTable.index}"]`) : null
+      if (wrapper) {
+        wrapper.scrollLeft = restoredTable.left
+        tableScrollPositionsRef.current.set(restoredTable.index, wrapper.scrollLeft)
+      }
+    }
+    const saved = savedOuterScrollRef.current
+    if (saved) {
+      savedOuterScrollRef.current = null
+      if (saved.el) {
+        saved.el.style.overflowY = saved.overflowY
+        saved.el.scrollTop = saved.top
+      }
+    }
+    const returnIndex = returnFocusTableRef.current
+    returnFocusTableRef.current = null
+    if (returnIndex !== null) {
+      const root = containerRef.current
+      const buttons = root ? root.querySelectorAll('button.cdx-table-expand') : []
+      const button = buttons[returnIndex]
+      if (button && typeof button.focus === 'function') {
+        try { button.focus({ preventScroll: true }) } catch { /* 忽略焦点失败 */ }
+      }
+    }
+  }, [expandedTable])
+
+  useEffect(() => {
+    if (expandedTable === null || typeof document === 'undefined') return undefined
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeExpandedTable()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const root = containerRef.current
+      const wrapper = root ? root.querySelector(`[data-cdx-table-index="${expandedTable}"]`) : null
+      const header = expandedHeaderRef.current
+      const closeButton = header ? header.querySelector('button') : null
+      const focusables = []
+      if (closeButton) focusables.push(closeButton)
+      if (wrapper) {
+        focusables.push(wrapper)
+        if (typeof wrapper.querySelectorAll === 'function') {
+          for (const el of wrapper.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')) {
+            if (el === wrapper) continue
+            if (el.closest && el.closest('[hidden]')) continue
+            if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
+            focusables.push(el)
+          }
+        }
+      }
+      if (focusables.length === 0) { event.preventDefault(); return }
+      const active = document.activeElement
+      let index = focusables.indexOf(active)
+      if (index === -1) index = event.shiftKey ? focusables.length : -1
+      const nextIndex = event.shiftKey
+        ? (index - 1 + focusables.length) % focusables.length
+        : (index + 1) % focusables.length
+      event.preventDefault()
+      try { focusables[nextIndex].focus({ preventScroll: true }) } catch { /* 忽略焦点失败 */ }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [expandedTable, closeExpandedTable])
+
+  const tableControls = tableInfos.length > 0
+    ? h('div', { className: 'cdx-table-overlay' },
+      tableInfos.flatMap((info) => {
+        const nodes = [
+          h('div', {
+            key: `table-tools-${info.index}`,
+            className: 'cdx-table-toolbar',
+            style: { top: `${info.top}px`, left: `${info.left}px`, width: `${info.width}px` },
+          },
+            h('span', { className: 'cdx-table-count' }, `${info.columns} 列`),
+            info.scrollable ? h('span', { className: 'cdx-table-hint' }, '左右滑动查看更多') : null,
+            h(P.Button, {
+              variant: 'ghost',
+              size: 'md',
+              className: 'cdx-table-expand',
+              'aria-label': '放大表格',
+              title: '放大表格',
+              onClick: () => openExpandedTable(info.index),
+            }, '放大')),
+        ]
+        if (info.hasStart) nodes.push(h('div', {
+          key: `table-shadow-start-${info.index}`,
+          className: 'cdx-table-shadow cdx-table-shadow-start',
+          style: { top: `${info.top + TABLE_TOOLBAR_HEIGHT}px`, left: `${info.left}px`, height: `${Math.max(0, info.height - TABLE_TOOLBAR_HEIGHT)}px` },
+        }))
+        if (info.hasEnd) nodes.push(h('div', {
+          key: `table-shadow-end-${info.index}`,
+          className: 'cdx-table-shadow cdx-table-shadow-end',
+          style: { top: `${info.top + TABLE_TOOLBAR_HEIGHT}px`, left: `${info.left + Math.max(0, info.width - 16)}px`, height: `${Math.max(0, info.height - TABLE_TOOLBAR_HEIGHT)}px` },
+        }))
+        return nodes
+      }))
+    : null
+
+  const tableModal = expandedTable !== null
+    ? [
+      h('div', { key: 'table-backdrop', className: 'cdx-table-modal-backdrop', onClick: closeExpandedTable }),
+      h('div', { key: 'table-header', className: 'cdx-table-modal-header', ref: expandedHeaderRef },
+        h('span', { className: 'cdx-table-modal-title' }, '放大表格'),
+        h(P.Button, {
+          variant: 'outline',
+          size: 'md',
+          className: 'cdx-table-modal-close',
+          'aria-label': '关闭放大表格',
+          title: '关闭放大表格',
+          onClick: closeExpandedTable,
+        }, '关闭')),
+    ]
+    : null
+
   const activateImage = (img) => {
     if (!img || img.closest('a, button')) return false
     const src = img.getAttribute('src')
@@ -1277,11 +1611,14 @@ function MarkdownContent({ text, streaming = false, variant, cwd }) {
   return h(P.MarkdownDelegateProvider, { openFile },
     h('div', {
       ref: containerRef,
-      className: 'cdx-markdown',
+      className: `cdx-markdown${expandedTable !== null ? ' cdx-table-expanded' : ''}`,
       onClick: handleClick,
       onAuxClick: handleAuxClick,
       onKeyDown: handleKeyDown,
-    }, h(P.MarkdownText, { text: text || '', streaming, variant, labels: MARKDOWN_LABELS, pathImages })))
+    },
+    h(P.MarkdownText, { text: text || '', streaming, variant, labels: MARKDOWN_LABELS, pathImages }),
+    tableControls,
+    tableModal))
 }
 
 function ReasoningItem({ item, running, cwd, timeMs }) {
