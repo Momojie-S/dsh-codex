@@ -368,6 +368,7 @@ const CSS = `
 .cdx-wm-path { font-size:11.5px; line-height:17px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
 .cdx-wm-actions { flex:none; display:flex; align-items:center; gap:4px; }
 .cdx-wm-action.cdx-wm-action { height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; }
+.cdx-wm-order.cdx-wm-order { width:30px; min-width:30px; padding:0; }
 .cdx-wm-rename { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
 .cdx-wm-rename-input { flex:1 1 160px; min-width:110px; height:34px; }
 .cdx-wm-rename-input input { font-size:13px; }
@@ -420,6 +421,7 @@ const CSS = `
   .cdx-wm-add-input input, .cdx-wm-rename-input input { font-size:16px; }
   .cdx-wm-add-btn.cdx-wm-add-btn { height:40px; min-height:40px; font-size:14px; }
   .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
+  .cdx-wm-order.cdx-wm-order { width:40px; min-width:40px; padding:0; }
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
   .cdx-search-row { margin-top:10px; }
   .cdx-search { margin-top:0; height:40px; padding:0 10px; }
@@ -1544,7 +1546,7 @@ function normalizeWorkspaceName(value) {
 }
 
 function emptyWorkspaceRegistry() {
-  return { custom: [], names: [], hidden: [] }
+  return { custom: [], names: [], hidden: [], order: [] }
 }
 
 function normalizeWorkspaceRegistry(value) {
@@ -1577,7 +1579,15 @@ function normalizeWorkspaceRegistry(value) {
     seenHidden.add(id)
     hidden.push(id)
   }
-  return { custom, names, hidden }
+  const order = []
+  const seenOrder = new Set()
+  for (const item of Array.isArray(raw.order) ? raw.order : []) {
+    const id = typeof item === 'string' ? workspacePathKey(item) : ''
+    if (id === '' || !isUsableWorkspaceCwd(id) || seenOrder.has(id)) continue
+    seenOrder.add(id)
+    order.push(id)
+  }
+  return { custom, names, hidden, order }
 }
 
 function loadWorkspaceRegistry(storage) {
@@ -1611,6 +1621,7 @@ function workspaceRegistryAdd(registry, cwd) {
     custom,
     names: current.names.slice(),
     hidden: current.hidden.filter((key) => key !== id),
+    order: current.order.filter((key) => key !== id),
   }
 }
 
@@ -1621,7 +1632,7 @@ function workspaceRegistryRename(registry, workspaceKey, name) {
   const label = normalizeWorkspaceName(name)
   const names = current.names.filter((entry) => entry.id !== id)
   if (label !== '') names.push({ id, name: label })
-  return { custom: current.custom.slice(), names, hidden: current.hidden.slice() }
+  return { custom: current.custom.slice(), names, hidden: current.hidden.slice(), order: current.order.slice() }
 }
 
 function workspaceRegistryRemove(registry, workspaceKey) {
@@ -1632,7 +1643,27 @@ function workspaceRegistryRemove(registry, workspaceKey) {
     custom: current.custom.filter((item) => workspacePathKey(item) !== id),
     names: current.names.filter((entry) => entry.id !== id),
     hidden: current.hidden.includes(id) ? current.hidden.slice() : [...current.hidden, id],
+    order: current.order.filter((key) => key !== id),
   }
+}
+
+function workspaceRegistryReorder(registry, orderedKeys) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const hidden = new Set(current.hidden)
+  const order = []
+  const seen = new Set()
+  for (const value of Array.isArray(orderedKeys) ? orderedKeys : []) {
+    const id = workspacePathKey(value)
+    if (id === '' || !isUsableWorkspaceCwd(id) || hidden.has(id) || seen.has(id)) continue
+    seen.add(id)
+    order.push(id)
+  }
+  for (const id of current.order) {
+    if (seen.has(id) || hidden.has(id)) continue
+    seen.add(id)
+    order.push(id)
+  }
+  return { custom: current.custom.slice(), names: current.names.slice(), hidden: current.hidden.slice(), order }
 }
 
 function workspaceRegistryHides(registry, workspaceKey) {
@@ -1645,20 +1676,34 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], 
   const reg = normalizeWorkspaceRegistry(registry)
   const hidden = new Set(reg.hidden)
   const nameById = new Map(reg.names.map((entry) => [entry.id, entry.name]))
-  const ordered = []
-  const seen = new Set()
+  const candidates = []
+  const candidateById = new Map()
   const add = (value) => {
     const raw = typeof value === 'string' ? value.trim() : ''
     if (!isUsableWorkspaceCwd(raw)) return
     const id = workspacePathKey(raw)
-    if (hidden.has(id) || seen.has(id)) return
-    seen.add(id)
-    ordered.push({ id, cwd: raw })
+    if (hidden.has(id) || candidateById.has(id)) return
+    const item = { id, cwd: raw }
+    candidateById.set(id, item)
+    candidates.push(item)
   }
   for (const value of reg.custom) add(value)
   add(defaultCwd)
   for (const thread of Array.isArray(threads) ? threads : []) add(thread && thread.cwd)
   for (const value of Array.isArray(extraCwds) ? extraCwds : []) add(value)
+  const ordered = []
+  const placed = new Set()
+  for (const id of reg.order) {
+    const item = candidateById.get(id)
+    if (!item || placed.has(id)) continue
+    placed.add(id)
+    ordered.push(item)
+  }
+  for (const item of candidates) {
+    if (placed.has(item.id)) continue
+    placed.add(item.id)
+    ordered.push(item)
+  }
   const autoLabels = ordered.map((item) => workspaceLabel(item.cwd) || item.cwd)
   const customNames = ordered.map((item) => nameById.get(item.id) || '')
   const bases = ordered.map((item, index) => customNames[index] || autoLabels[index])
@@ -3615,14 +3660,14 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, onAdd, onRename, onRemove, onClose }) {
+function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onRemove, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [renameKey, setRenameKey] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef(null)
   const pendingFocusRef = useRef(null)
-  const optionSignature = options.map((option) => option.id).join('\u0001')
+  const optionSignature = options.map((option) => option.id).sort().join('\u0001')
   useEffect(() => {
     if (renameKey === '') return
     const input = renameInputRef.current
@@ -3691,6 +3736,15 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onRemove, onCl
     if (renameKey === option.id) resetRename()
     onRemove(option)
   }
+  const moveOption = (option, delta, index) => {
+    const targetIndex = index + delta
+    if (targetIndex < 0 || targetIndex >= options.length) return
+    const nextAction = delta < 0
+      ? (targetIndex === 0 ? 'down' : 'up')
+      : (targetIndex === options.length - 1 ? 'up' : 'down')
+    pendingFocusRef.current = { id: option.id, action: nextAction }
+    onMove(option.id, delta)
+  }
   return h(P.Modal, {
     open,
     onClose,
@@ -3733,8 +3787,10 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onRemove, onCl
     addError ? h('div', { className: 'cdx-dialog-error', id: 'cdx-wm-add-error', role: 'alert' }, addError) : null,
     options.length === 0 ? h('div', { className: 'cdx-dialog-hint' }, '还没有可管理的工作区，可在上方添加。') : null,
     h('div', { className: 'cdx-wm-list', role: 'list' },
-      options.map((option) => {
+      options.map((option, index) => {
         const renaming = renameKey === option.id
+        const first = index === 0
+        const last = index === options.length - 1
         return h('div', { key: option.id, className: 'cdx-wm-row', role: 'listitem' },
           h('div', { className: 'cdx-wm-main' },
             h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
@@ -3765,6 +3821,24 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onRemove, onCl
               h(P.Button, { variant: 'primary', size: 'sm', className: 'cdx-wm-action', onClick: () => commitRename(option) }, '保存'),
               h(P.Button, { variant: 'ghost', size: 'sm', className: 'cdx-wm-action', onClick: () => cancelRename(option) }, '取消'))
             : h('div', { className: 'cdx-wm-actions' },
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-wm-order',
+                'data-workspace-action': 'up', 'data-workspace-key': option.id,
+                'aria-label': `上移工作区 ${option.text}`,
+                title: first ? '已是第一个工作区' : `上移工作区 ${option.text}`,
+                icon: h(P.IconChevronUpOutlineRegular, { size: 14 }),
+                disabled: first,
+                onClick: () => moveOption(option, -1, index),
+              }),
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-wm-order',
+                'data-workspace-action': 'down', 'data-workspace-key': option.id,
+                'aria-label': `下移工作区 ${option.text}`,
+                title: last ? '已是最后一个工作区' : `下移工作区 ${option.text}`,
+                icon: h(P.IconChevronDownOutlineRegular, { size: 14 }),
+                disabled: last,
+                onClick: () => moveOption(option, 1, index),
+              }),
               h(P.Button, {
                 variant: 'ghost', size: 'sm', className: 'cdx-wm-action',
                 'data-workspace-action': 'rename', 'data-workspace-key': option.id,
@@ -6435,6 +6509,17 @@ function CodexPage() {
   const renameManagedWorkspace = (id, name) => {
     applyWorkspaceRegistry(workspaceRegistryRename(workspaceRegistryRef.current, id, name))
   }
+  const moveManagedWorkspace = (id, delta) => {
+    const ids = workspaceOptions.map((option) => option.id)
+    const index = ids.indexOf(id)
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= ids.length) return
+    const next = ids.slice()
+    const swapped = next[target]
+    next[target] = next[index]
+    next[index] = swapped
+    applyWorkspaceRegistry(workspaceRegistryReorder(workspaceRegistryRef.current, next))
+  }
   const removeManagedWorkspace = (option) => {
     applyWorkspaceRegistry(workspaceRegistryRemove(workspaceRegistryRef.current, option.id))
     if (selectedWorkspaceKey === option.id) {
@@ -7309,6 +7394,7 @@ function CodexPage() {
       options: workspaceOptions,
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
+      onMove: moveManagedWorkspace,
       onRemove: removeManagedWorkspace,
       onClose: closeWorkspaceManager,
     }) : null,
