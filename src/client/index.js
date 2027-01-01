@@ -85,6 +85,11 @@ const CSS = `
 .cdx-search-row { position:relative; display:flex; align-items:center; width:100%; margin-top:8px; }
 .cdx-search-options { display:flex; align-items:center; gap:6px; margin-top:6px; min-width:0; }
 .cdx-search-options-label { flex:none; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-search-dates { display:flex; align-items:center; gap:4px; margin-top:6px; min-width:0; }
+.cdx-search-date { display:flex; align-items:center; gap:3px; flex:1; min-width:0; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-search-date-label { flex:none; }
+.cdx-search-date-input { flex:1; min-width:0; width:0; height:28px; padding:0 4px; border-radius:8px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:transparent; color:var(--dsw-alias-label-secondary,#61666b); font:inherit; font-size:11.5px; line-height:16px; }
+.cdx-search-date-clear.cdx-search-date-clear { flex:none; width:24px; height:24px; min-width:24px; padding:0; border-radius:8px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-search { display:flex; width:100%; margin-top:0; flex:1; min-width:0; }
 .cdx-search input { font-size:13px; }
 .cdx-search-row .cdx-search input { padding-right:32px; }
@@ -330,6 +335,9 @@ const CSS = `
   .cdx-search input { align-self:stretch; height:100%; font-size:16px; }
   .cdx-search-row .cdx-search input { padding-right:42px; }
   .cdx-search-clear.cdx-search-clear { right:3px; width:34px; height:34px; min-width:34px; }
+  .cdx-search-date { font-size:12.5px; line-height:18px; }
+  .cdx-search-date-input { height:34px; font-size:13px; }
+  .cdx-search-date-clear.cdx-search-date-clear { width:34px; height:34px; min-width:34px; }
   .cdx-thread { min-height:52px; padding:0; border-radius:12px; }
   .cdx-thread-open { min-height:52px; padding:10px 4px 10px 12px; }
   .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; margin-right:6px; border-radius:10px; }
@@ -765,6 +773,52 @@ function compareSearchThreads(a, b, sort) {
   const left = Number(a && a.updatedAt) || 0
   const right = Number(b && b.updatedAt) || 0
   return validSearchSort(sort) === 'oldest' ? left - right : right - left
+}
+
+function searchDateParts(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null
+  const probe = new Date(2000, 0, 1)
+  probe.setFullYear(year, month - 1, day)
+  probe.setHours(0, 0, 0, 0)
+  if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== day) return null
+  return { year, month, day, normalized: trimmed }
+}
+
+function validSearchDate(value) {
+  const parts = searchDateParts(value)
+  return parts ? parts.normalized : ''
+}
+
+function searchDateBoundary(value, endOfDay) {
+  const parts = searchDateParts(value)
+  if (!parts) return null
+  const date = new Date(2000, 0, 1)
+  date.setFullYear(parts.year, parts.month - 1, parts.day)
+  if (endOfDay) date.setHours(23, 59, 59, 999)
+  else date.setHours(0, 0, 0, 0)
+  return date.getTime()
+}
+
+function threadMatchesSearchDates(thread, from, to) {
+  const start = searchDateBoundary(from, false)
+  const end = searchDateBoundary(to, true)
+  if (start === null && end === null) return true
+  const raw = thread && thread.updatedAt
+  if (typeof raw !== 'number' && typeof raw !== 'string') return false
+  if (typeof raw === 'string' && raw.trim() === '') return false
+  const updated = Number(raw)
+  if (!Number.isFinite(updated)) return false
+  const ms = updated * 1000
+  if (start !== null && ms < start) return false
+  if (end !== null && ms > end) return false
+  return true
 }
 
 function searchResultMatches(result) {
@@ -3018,6 +3072,8 @@ function CodexPage() {
   const [serverSearchLoading, setServerSearchLoading] = useState(false)
   const [serverSearchError, setServerSearchError] = useState('')
   const [searchSort, setSearchSort] = useState('newest')
+  const [searchFrom, setSearchFrom] = useState('')
+  const [searchTo, setSearchTo] = useState('')
   const searchEpochRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [pane, setPane] = useState('list')
@@ -3050,6 +3106,7 @@ function CodexPage() {
   const lastScrollTopRef = useRef(0)
   const textareaRef = useRef(null)
   const searchInputRef = useRef(null)
+  const searchFromRef = useRef(null)
   const forceScrollRef = useRef(true)
   const eventHandlerRef = useRef(null)
   const pinFocusRequestRef = useRef(null)
@@ -3080,12 +3137,21 @@ function CodexPage() {
   const searchQuery = search.trim()
   const clearSearch = () => {
     setSearch('')
+    setSearchFrom('')
+    setSearchTo('')
     const input = searchInputRef.current
     if (input && typeof input.focus === 'function') input.focus()
   }
 
   const handleSearchSortChange = (id) => {
     setSearchSort(validSearchSort(id))
+  }
+
+  const clearSearchDates = () => {
+    setSearchFrom('')
+    setSearchTo('')
+    const input = searchFromRef.current
+    if (input && typeof input.focus === 'function') input.focus()
   }
 
   const saveUsageLimitState = () => {
@@ -3350,6 +3416,12 @@ function CodexPage() {
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { if (pending.length === 0) setPendingCollapsed(false) }, [pending.length])
   useEffect(() => { newCwdRef.current = newCwd }, [newCwd])
+  useEffect(() => {
+    if (searchQuery === '') {
+      setSearchFrom('')
+      setSearchTo('')
+    }
+  }, [searchQuery])
   useEffect(() => {
     const epoch = ++searchEpochRef.current
     const query = searchQuery
@@ -5046,19 +5118,24 @@ function CodexPage() {
     if (q === '') return threads
     const sort = validSearchSort(searchSort)
     const localMatches = threads.filter((t) => {
+      if (!threadMatchesSearchDates(t, searchFrom, searchTo)) return false
       const haystack = [threadTitle(t), t.preview || '', t.cwd || '', t.model || ''].join('\n').toLowerCase()
       return haystack.includes(q)
     }).sort((a, b) => compareSearchThreads(a, b, sort))
     if (serverSearchQuery !== query || serverSearchError !== '' || serverSearchResults.length === 0) return localMatches
-    const byId = new Map(serverSearchResults.map((t) => [t.id, t]))
+    const byId = new Map()
+    for (const thread of serverSearchResults) {
+      if (threadMatchesSearchDates(thread, searchFrom, searchTo)) byId.set(thread.id, thread)
+    }
     for (const thread of localMatches) {
       const existing = byId.get(thread.id)
       if (!existing || (thread.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(thread.id, thread)
     }
     return [...byId.values()].sort((a, b) => compareSearchThreads(a, b, sort))
-  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError, searchSort])
+  }, [threads, searchQuery, serverSearchQuery, serverSearchResults, serverSearchError, searchSort, searchFrom, searchTo])
   const searchLoadingVisible = searchQuery !== '' && (serverSearchLoading || serverSearchQuery !== searchQuery)
   const searchErrorVisible = searchQuery !== '' && serverSearchQuery === searchQuery && serverSearchError !== '' ? serverSearchError : ''
+  const searchDateFilterActive = searchFrom !== '' || searchTo !== ''
   const effectiveThreadSort = searchQuery !== '' ? validSearchSort(searchSort) : 'newest'
 
   const mobileLayout = viewportWidth <= SIDEBAR_MOBILE_MAX_WIDTH
@@ -5373,6 +5450,37 @@ function CodexPage() {
             display: searchSortLabel(searchSort),
             triggerClassName: 'cdx-search-sort-trigger',
           })) : null,
+        searchQuery !== '' ? h('div', { className: 'cdx-search-dates' },
+          h('label', { className: 'cdx-search-date' },
+            h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '从'),
+            h('input', {
+              type: 'date',
+              className: 'cdx-search-date-input cdx-search-date-from',
+              ref: searchFromRef,
+              value: searchFrom,
+              max: searchTo || undefined,
+              'aria-label': '搜索起始日期',
+              title: '搜索起始日期',
+              onChange: (event) => setSearchFrom(validSearchDate(event.target.value)),
+            })),
+          h('label', { className: 'cdx-search-date' },
+            h('span', { className: 'cdx-search-date-label', 'aria-hidden': 'true' }, '至'),
+            h('input', {
+              type: 'date',
+              className: 'cdx-search-date-input cdx-search-date-to',
+              value: searchTo,
+              min: searchFrom || undefined,
+              'aria-label': '搜索结束日期',
+              title: '搜索结束日期',
+              onChange: (event) => setSearchTo(validSearchDate(event.target.value)),
+            })),
+          searchDateFilterActive ? h(P.Button, {
+            variant: 'ghost', size: 'sm', className: 'cdx-search-date-clear',
+            'aria-label': '清除日期筛选',
+            title: '清除日期筛选',
+            icon: h(P.IconCloseOutlineRegular, { size: 12 }),
+            onClick: clearSearchDates,
+          }) : null) : null,
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
         pending.length > 0 ? h('button', {
@@ -5386,7 +5494,7 @@ function CodexPage() {
         listError ? h('div', { className: 'cdx-list-empty' }, listError) : null,
         !listError && searchLoadingVisible ? h('div', { className: 'cdx-list-search-status', role: 'status' }, '正在搜索全部会话…') : null,
         !listError && searchErrorVisible !== '' ? h('div', { className: 'cdx-list-search-error', role: 'alert' }, `搜索全部会话失败：${searchErrorVisible}（仅显示已加载匹配）`) : null,
-        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible ? h('div', { className: 'cdx-list-empty' }, searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : '没有匹配的对话。') : null,
+        !listError && filteredThreads.length === 0 && searchQuery !== '' && !searchLoadingVisible ? h('div', { className: 'cdx-list-empty' }, searchErrorVisible !== '' ? '已加载的对话中没有匹配项。' : (searchDateFilterActive ? '所选日期范围内没有匹配的对话。' : '没有匹配的对话。')) : null,
         !listError && threads.length === 0 && searchQuery === '' ? h('div', { className: 'cdx-list-empty' }, status && status.connected ? '还没有 Codex 对话。新对话会保存在 Codex 服务端。' : '连接 Codex 服务端后显示历史对话。') : null,
         groups.map((group) => h('div', { key: group.label },
           h('div', { className: 'cdx-group' }, group.label),

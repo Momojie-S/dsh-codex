@@ -17,6 +17,9 @@ globalThis.__searchApi = {
   searchSortOptions,
   searchSortLabel,
   compareSearchThreads,
+  validSearchDate,
+  searchDateBoundary,
+  threadMatchesSearchDates,
   searchResultMatches,
 }
 `
@@ -79,6 +82,39 @@ test('search sort helpers: stable choices, newest fallback and ascending/descend
   assert.deepEqual(plain([...rows].sort((a, b) => api.compareSearchThreads(a, b, 'newest')).map((row) => row.id)), ['b', 'a', 'c', 'd'])
   assert.deepEqual(plain([...rows].sort((a, b) => api.compareSearchThreads(a, b, 'oldest')).map((row) => row.id)), ['d', 'a', 'c', 'b'])
   assert.deepEqual(plain(rows.map((row) => row.id)), ['a', 'b', 'c', 'd'])
+})
+
+test('search date helpers: strict local YYYY-MM-DD validation and inclusive local-day filtering', () => {
+  assert.equal(api.validSearchDate('2027-01-10'), '2027-01-10')
+  assert.equal(api.validSearchDate(' 2027-01-10 '), '2027-01-10')
+  for (const value of [null, undefined, 42, '', '2027-1-1', '2027-13-01', '2027-02-30', '2027-00-10', '2027-01-00', '0000-01-01', '2027-01-10T00:00:00']) {
+    assert.equal(api.validSearchDate(value), '')
+  }
+  const start = api.searchDateBoundary('2027-01-10', false)
+  const end = api.searchDateBoundary('2027-01-10', true)
+  assert.equal(start, new Date(2027, 0, 10, 0, 0, 0, 0).getTime())
+  assert.equal(end, new Date(2027, 0, 10, 23, 59, 59, 999).getTime())
+  assert.equal(api.searchDateBoundary('', false), null)
+  assert.equal(api.searchDateBoundary('2027-02-30', true), null)
+  const jan10Noon = { updatedAt: Math.floor(new Date(2027, 0, 10, 12, 0, 0).getTime() / 1000) }
+  const jan9Last = { updatedAt: Math.floor(new Date(2027, 0, 9, 23, 59, 59).getTime() / 1000) }
+  const jan11First = { updatedAt: Math.floor(new Date(2027, 0, 11, 0, 0, 0).getTime() / 1000) }
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '', ''), true)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, 'invalid', ''), true)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '2027-01-10', ''), true)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '', '2027-01-10'), true)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '2027-01-10', '2027-01-10'), true)
+  assert.equal(api.threadMatchesSearchDates(jan9Last, '2027-01-10', ''), false)
+  assert.equal(api.threadMatchesSearchDates(jan11First, '', '2027-01-10'), false)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '2027-01-11', '2027-01-12'), false)
+  assert.equal(api.threadMatchesSearchDates(jan10Noon, '2027-01-11', '2027-01-09'), false)
+  assert.equal(api.threadMatchesSearchDates({}, '2027-01-10', ''), false)
+  assert.equal(api.threadMatchesSearchDates({}, '', ''), true)
+  for (const bad of [null, { updatedAt: null }, { updatedAt: '' }, { updatedAt: '  ' }, { updatedAt: 'not-a-number' }, { updatedAt: NaN }, { updatedAt: Infinity }, { updatedAt: false }]) {
+    assert.equal(api.threadMatchesSearchDates(bad, '2027-01-10', ''), false)
+    assert.equal(api.threadMatchesSearchDates(bad, '', ''), true)
+  }
+  assert.equal(api.threadMatchesSearchDates({ updatedAt: String(jan10Noon.updatedAt) }, '2027-01-10', '2027-01-10'), true)
 })
 
 test('searchResultMatches: accepts only object results with data array and threads carrying non-empty ids', () => {
