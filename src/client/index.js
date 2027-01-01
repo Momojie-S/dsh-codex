@@ -348,6 +348,20 @@ const CSS = `
 .cdx-settings-row-control { flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; min-width:0; max-width:100%; }
 .cdx-settings-row-stack .cdx-settings-row-control { flex:1 1 100%; justify-content:flex-start; }
 .cdx-settings-cwd-btn.cdx-settings-cwd-btn { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
+.cdx-account-section { display:flex; flex-direction:column; gap:8px; min-width:0; padding:13px 0 2px; }
+.cdx-account-title { margin:0; font-size:13px; line-height:20px; font-weight:600; color:var(--dsw-alias-label-primary,#0f1115); }
+.cdx-account-status { margin:0; font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary,#61666b); overflow-wrap:anywhere; }
+.cdx-account-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:32px; min-height:32px; padding:0 12px; font-size:12px; border-radius:10px; }
+.cdx-account-login { display:flex; flex-direction:column; align-items:flex-start; gap:8px; min-width:0; padding:10px 12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); }
+.cdx-account-code-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.cdx-account-code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:16px; line-height:24px; font-weight:600; letter-spacing:.5px; padding:3px 8px; border-radius:8px; background:var(--dsw-alias-bg-layer-2,#f5f6f8); color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; user-select:all; -webkit-user-select:all; }
+.cdx-account-link { align-self:flex-start; font-size:12px; line-height:18px; color:var(--dsw-alias-state-business-primary,#4176e6); text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
+.cdx-account-note, .cdx-account-message { margin:0; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
+.cdx-account-message:empty { display:none; }
+.cdx-account-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px; padding:8px 10px 8px 12px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-2,#f5f6f8); color:var(--dsw-alias-label-secondary,#61666b); font-size:12px; line-height:18px; }
+.cdx-account-banner-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.cdx-account-banner-btn.cdx-account-banner-btn { flex:none; height:28px; min-height:28px; padding:0 10px; font-size:12px; border-radius:9px; }
 .cdx-dialog-body { display:flex; flex-direction:column; gap:8px; min-width:0; width:100%; }
 .cdx-cwd-input { display:flex; width:100%; height:36px; }
 .cdx-cwd-input input { width:100%; font-size:14px; }
@@ -514,6 +528,10 @@ const CSS = `
   .cdx-settings-row { padding:10px 0; }
   .cdx-settings-row-control .cdx-picker-trigger { max-width:100%; }
   .cdx-settings-cwd-btn.cdx-settings-cwd-btn { height:34px; min-height:34px; padding:0 14px; font-size:13px; }
+  .cdx-account-section { padding:11px 0 2px; }
+  .cdx-account-btn.cdx-account-btn, .cdx-account-refresh.cdx-account-refresh, .cdx-account-copy.cdx-account-copy, .cdx-account-cancel.cdx-account-cancel { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
+  .cdx-account-code { font-size:20px; line-height:28px; }
+  .cdx-account-banner-btn.cdx-account-banner-btn { height:34px; min-height:34px; padding:0 12px; font-size:13px; }
   .cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; max-width:none; min-width:0; height:40px; padding:0 10px; }
   .cdx-cwd-field input { align-self:stretch; height:100%; font-size:16px; }
   .cdx-question-input { height:40px; padding:0 10px; }
@@ -1605,6 +1623,120 @@ async function copyTextToClipboard(text) {
     }
   }
   throw clipboardError || new Error('浏览器不允许写入剪贴板')
+}
+
+// ---------------------------------------------------------------- OpenAI account device login
+
+const ACCOUNT_DEVICE_LOGIN_STORAGE_KEY = 'dsh-codex-device-login-v1'
+const ACCOUNT_DEVICE_LOGIN_TTL_MS = 15 * 60 * 1000
+const ACCOUNT_AUTH_ERROR_PATTERN = /access token.*(?:refresh|expired)|refresh token|not (?:logged|signed) in|unauthorized|authentication (?:failed|required)|please sign in again/i
+
+function accountSessionStorageObject() {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : null
+  } catch {
+    return null
+  }
+}
+
+function accountAuthFailure(error) {
+  if (!error || typeof error !== 'object') return false
+  if (error.codexErrorInfo === 'unauthorized') return true
+  if (error.data && typeof error.data === 'object' && error.data.codexErrorInfo === 'unauthorized') return true
+  const message = typeof error.message === 'string' ? error.message : ''
+  return ACCOUNT_AUTH_ERROR_PATTERN.test(message)
+}
+
+function validAccountDeviceLogin(value, now = Date.now()) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (typeof value.loginId !== 'string' || value.loginId.trim() === '') return false
+  if (typeof value.userCode !== 'string' || value.userCode.trim() === '' || value.userCode.length > 64) return false
+  if (typeof value.verificationUrl !== 'string' || value.verificationUrl === '') return false
+  let url
+  try { url = new URL(value.verificationUrl) } catch { return false }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return false
+  if (typeof value.expiresAt !== 'number' || !Number.isFinite(value.expiresAt)) return false
+  return value.expiresAt > now && value.expiresAt <= now + ACCOUNT_DEVICE_LOGIN_TTL_MS
+}
+
+function accountDeviceLoginFromResult(result, now = Date.now(), previousEmail = null, previouslyUnavailable = false) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  if (result.type !== 'chatgptDeviceCode') return null
+  const login = {
+    loginId: result.loginId,
+    userCode: result.userCode,
+    verificationUrl: result.verificationUrl,
+    expiresAt: now + ACCOUNT_DEVICE_LOGIN_TTL_MS,
+    previousEmail: typeof previousEmail === 'string' && previousEmail !== '' ? previousEmail : null,
+    previouslyUnavailable: previouslyUnavailable === true,
+  }
+  return validAccountDeviceLogin(login, now) ? login : null
+}
+
+function loadAccountDeviceLogin(storage, now = Date.now()) {
+  if (!storage || typeof storage.getItem !== 'function') return null
+  let raw = null
+  try { raw = storage.getItem(ACCOUNT_DEVICE_LOGIN_STORAGE_KEY) } catch { return null }
+  if (typeof raw !== 'string' || raw === '') return null
+  let parsed = null
+  try { parsed = JSON.parse(raw) } catch { parsed = null }
+  if (validAccountDeviceLogin(parsed, now)) {
+    return {
+      loginId: parsed.loginId,
+      userCode: parsed.userCode,
+      verificationUrl: parsed.verificationUrl,
+      expiresAt: parsed.expiresAt,
+      previousEmail: typeof parsed.previousEmail === 'string' && parsed.previousEmail !== '' ? parsed.previousEmail : null,
+      previouslyUnavailable: parsed.previouslyUnavailable === true,
+    }
+  }
+  try { if (typeof storage.removeItem === 'function') storage.removeItem(ACCOUNT_DEVICE_LOGIN_STORAGE_KEY) } catch { /* 存储不可用时忽略 */ }
+  return null
+}
+
+function saveAccountDeviceLogin(storage, login) {
+  if (!storage) return false
+  try {
+    if (login) {
+      if (typeof storage.setItem !== 'function') return false
+      storage.setItem(ACCOUNT_DEVICE_LOGIN_STORAGE_KEY, JSON.stringify({
+        loginId: login.loginId,
+        userCode: login.userCode,
+        verificationUrl: login.verificationUrl,
+        expiresAt: login.expiresAt,
+        previousEmail: typeof login.previousEmail === 'string' && login.previousEmail !== '' ? login.previousEmail : null,
+        previouslyUnavailable: login.previouslyUnavailable === true,
+      }))
+    } else {
+      if (typeof storage.removeItem !== 'function') return false
+      storage.removeItem(ACCOUNT_DEVICE_LOGIN_STORAGE_KEY)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function accountStatusText(state) {
+  if (!state || typeof state !== 'object') return '正在连接 Codex…'
+  if (!state.online) return '正在连接 Codex…'
+  if (state.checking) return '正在检查账户…'
+  if (state.needsSignIn) return '需要登录'
+  if (!state.checked) return '账户状态不可用'
+  const account = state.account && typeof state.account === 'object' ? state.account : null
+  if (account && account.type === 'chatgpt') {
+    const label = account.email ? `已连接 ChatGPT：${account.email}` : '已连接 ChatGPT 账户'
+    return account.planType ? `${label}（${account.planType}）` : label
+  }
+  if (account && account.type === 'apiKey') return '已使用 API 密钥连接'
+  if (account) return '已连接其他提供方'
+  return '当前提供方无需 OpenAI 账户'
+}
+
+function accountSignInActionText(state) {
+  if (state && state.busy && !state.login) return '正在获取登录码…'
+  if (state && state.account && !state.needsSignIn) return '切换账户'
+  return '使用 ChatGPT 登录'
 }
 
 function isAbsoluteCwd(value) {
@@ -4348,6 +4480,263 @@ function CodexMark({ size = 24 }) {
     h('path', { d: 'M12.6 15h4', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }))
 }
 
+// ---------------------------------------------------------------- OpenAI account state
+
+function accountStateSnapshot(engine) {
+  return {
+    online: engine.online,
+    busy: engine.busy,
+    checking: engine.checking,
+    checked: engine.checked,
+    account: engine.account,
+    needsSignIn: engine.needsSignIn,
+    message: engine.message,
+    login: engine.login,
+  }
+}
+
+function useCodexAccount() {
+  const engineRef = useRef(null)
+  if (engineRef.current === null) {
+    engineRef.current = {
+      mounted: true,
+      online: false,
+      generation: 0,
+      readId: 0,
+      busy: false,
+      checking: false,
+      account: null,
+      checked: false,
+      needsSignIn: false,
+      message: '',
+      login: loadAccountDeviceLogin(accountSessionStorageObject(), Date.now()),
+      completionPending: false,
+      earlyCompletions: new Map(),
+    }
+  }
+  const [state, setState] = useState(() => accountStateSnapshot(engineRef.current))
+  const publish = () => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted) return
+    setState(accountStateSnapshot(engine))
+  }
+  const clearLogin = (engine) => {
+    engine.login = null
+    saveAccountDeviceLogin(accountSessionStorageObject(), null)
+  }
+  const refresh = async ({ completed = false } = {}) => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.online) return
+    if (completed) engine.completionPending = true
+    const id = ++engine.readId
+    const connection = engine.generation
+    engine.checking = true
+    publish()
+    try {
+      const result = await rpc('account/read', { refreshToken: false })
+      if (!engine.mounted || connection !== engine.generation || id !== engine.readId) return
+      if (!result || typeof result !== 'object' || typeof result.requiresOpenaiAuth !== 'boolean') {
+        throw new Error('Codex 服务端未返回有效的账户状态。')
+      }
+      const next = result.account && typeof result.account === 'object' ? result.account : null
+      // account/read 可能返回缓存的凭据；ChatGPT 账户再读一次实时请求，识别刷新令牌失效。
+      if (next && next.type === 'chatgpt') {
+        await rpc('account/rateLimits/read', {})
+        if (!engine.mounted || connection !== engine.generation || id !== engine.readId) return
+      }
+      engine.account = next
+      engine.checked = true
+      engine.needsSignIn = !next && result.requiresOpenaiAuth
+      const activeLogin = engine.login
+      const restored = activeLogin && !engine.needsSignIn && next && next.type === 'chatgpt'
+        && (activeLogin.previouslyUnavailable || (next.email || null) !== (activeLogin.previousEmail || null))
+      if (engine.completionPending || restored) {
+        engine.completionPending = false
+        clearLogin(engine)
+        engine.message = engine.needsSignIn ? '登录未能连接账户，请重试。' : '登录完成，可以返回对话。'
+      } else if (!activeLogin) {
+        engine.message = ''
+      }
+    } catch (error) {
+      if (!engine.mounted || connection !== engine.generation || id !== engine.readId) return
+      engine.checked = false
+      if (accountAuthFailure(error)) {
+        engine.needsSignIn = true
+        engine.message = '保存的登录已失效，请重新使用 ChatGPT 登录。'
+      } else {
+        engine.message = '无法检查账户，请检查连接或重试。'
+      }
+    } finally {
+      if (engine.mounted && connection === engine.generation && id === engine.readId) {
+        engine.checking = false
+        publish()
+      }
+    }
+  }
+  const completeLogin = (params) => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.login || !params || params.loginId !== engine.login.loginId) return
+    clearLogin(engine)
+    if (params.success) {
+      engine.message = '登录已完成，正在检查账户…'
+      void refresh({ completed: true })
+      return
+    }
+    const detail = typeof params.error === 'string' && params.error.trim() !== '' ? params.error.trim() : '请重试。'
+    engine.message = `登录未完成：${detail}`
+    publish()
+  }
+  const start = async () => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.online || engine.busy || engine.login) return
+    const connection = engine.generation
+    const previousEmail = engine.account && typeof engine.account.email === 'string' ? engine.account.email : null
+    const previouslyUnavailable = engine.needsSignIn
+    engine.readId += 1
+    engine.checking = false
+    engine.busy = true
+    engine.completionPending = false
+    engine.earlyCompletions.clear()
+    engine.message = '正在获取登录码…'
+    publish()
+    try {
+      const result = await rpc('account/login/start', { type: 'chatgptDeviceCode' })
+      if (!engine.mounted || connection !== engine.generation) return
+      const next = accountDeviceLoginFromResult(result, Date.now(), previousEmail, previouslyUnavailable)
+      if (!next) throw new Error('Codex 服务端未返回有效的设备登录码。')
+      engine.login = next
+      saveAccountDeviceLogin(accountSessionStorageObject(), next)
+      engine.message = '请在新标签页打开登录页面并输入登录码；授权完成后会自动检查账户。'
+      const early = engine.earlyCompletions.get(next.loginId)
+      if (early) {
+        engine.earlyCompletions.delete(next.loginId)
+        completeLogin(early)
+      } else {
+        publish()
+      }
+    } catch (error) {
+      if (!engine.mounted || connection !== engine.generation) return
+      const message = error instanceof Error ? error.message : String(error)
+      engine.message = /unknown variant|method not found|unsupported/i.test(message)
+        ? '当前 Codex 服务端不支持设备码登录，请更新 Codex 或在终端中登录。'
+        : `无法开始登录：${message}`
+    } finally {
+      if (engine.mounted && connection === engine.generation) {
+        engine.busy = false
+        engine.earlyCompletions.clear()
+        publish()
+      }
+    }
+  }
+  const cancel = async () => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.online || engine.busy || !engine.login) return
+    const current = engine.login
+    const connection = engine.generation
+    engine.busy = true
+    publish()
+    try {
+      await rpc('account/login/cancel', { loginId: current.loginId })
+      if (!engine.mounted || connection !== engine.generation) return
+      if (engine.login === current) {
+        clearLogin(engine)
+        engine.message = '已取消登录；需要时可以重新开始。'
+      }
+    } catch (error) {
+      if (!engine.mounted || connection !== engine.generation) return
+      if (engine.login === current) {
+        const message = error instanceof Error ? error.message : String(error)
+        engine.message = `无法取消登录：${message}`
+      }
+    } finally {
+      if (engine.mounted && connection === engine.generation) {
+        engine.busy = false
+        publish()
+      }
+    }
+  }
+  const copy = async () => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted || !engine.login) return
+    const current = engine.login
+    try {
+      await copyTextToClipboard(current.userCode)
+      if (!engine.mounted || !engine.login || engine.login.loginId !== current.loginId) return
+      engine.message = '登录码已复制。'
+    } catch {
+      if (!engine.mounted || !engine.login || engine.login.loginId !== current.loginId) return
+      engine.message = '无法写入剪贴板，请手动选择上方登录码复制。'
+    }
+    publish()
+  }
+  const notification = (method, params) => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted) return
+    const payload = params && typeof params === 'object' ? params : {}
+    if (method === 'account/login/completed') {
+      if (engine.busy && !engine.login && typeof payload.loginId === 'string' && payload.loginId !== '') {
+        engine.earlyCompletions.set(payload.loginId, payload)
+        if (engine.earlyCompletions.size > 8) {
+          const oldest = engine.earlyCompletions.keys().next().value
+          if (oldest !== undefined) engine.earlyCompletions.delete(oldest)
+        }
+      }
+      completeLogin(payload)
+    } else if (method === 'account/updated') {
+      void refresh()
+    }
+  }
+  const observeError = (error) => {
+    if (!accountAuthFailure(error)) return
+    const engine = engineRef.current
+    if (!engine || !engine.mounted) return
+    engine.needsSignIn = true
+    engine.checked = false
+    publish()
+  }
+  const connectionChanged = (ready) => {
+    const engine = engineRef.current
+    if (!engine || !engine.mounted) return
+    engine.online = Boolean(ready)
+    engine.generation += 1
+    engine.readId += 1
+    engine.busy = false
+    engine.checking = false
+    if (!engine.online) {
+      engine.checked = false
+      if (engine.login) engine.message = '连接已断开。可完成登录，重新连接后会检查账户。'
+      publish()
+      return
+    }
+    void refresh()
+  }
+
+  useEffect(() => {
+    const engine = engineRef.current
+    engine.mounted = true
+    return () => {
+      engine.mounted = false
+      engine.generation += 1
+      engine.readId += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    const login = state.login
+    if (!login) return undefined
+    const engine = engineRef.current
+    const timer = setTimeout(() => {
+      if (!engine.mounted || !engine.login || engine.login.loginId !== login.loginId) return
+      clearLogin(engine)
+      engine.message = '登录码已过期，请重新开始登录。'
+      publish()
+    }, Math.max(0, login.expiresAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [state.login])
+
+  return { state, connectionChanged, refresh, start, cancel, copy, notification, observeError }
+}
+
 // ---------------------------------------------------------------- page
 
 function CodexPage() {
@@ -4551,6 +4940,9 @@ function CodexPage() {
   const usageRefreshTimerRef = useRef(null)
   const usageMountedRef = useRef(true)
   const usageRefreshRef = useRef(() => {})
+  const accountConnectionRef = useRef(null)
+  const codexAccount = useCodexAccount()
+  accountConnectionRef.current = codexAccount.connectionChanged
   const searchQuery = search.trim()
   const clearSearch = () => {
     setSearch('')
@@ -5473,6 +5865,7 @@ function CodexPage() {
     const nextIdentity = merged ? `${Boolean(merged.connected)}:${merged.lastConnectedAt ?? 'null'}` : ''
     const connectionChanged = previousIdentity !== nextIdentity
     if (connectionChanged) {
+      if (accountConnectionRef.current) accountConnectionRef.current(Boolean(merged && merged.connected))
       usageConnectionEpochRef.current += 1
       for (const id of activeTurnIdsRef.current.keys()) {
         bumpTrackedActiveTurnRevision(activeTurnRevisionsRef.current, id)
@@ -5643,6 +6036,9 @@ function CodexPage() {
         applyUsageLimitsResult(params)
         if (usageLimitWarningRef.current) void refreshUsageLimits()
         return
+      case 'account/login/completed':
+        codexAccount.notification('account/login/completed', params)
+        return
       case 'account/updated':
         // 套餐变更也走这个事件且不携带账号标识；保留告警直到新的读取确认恢复或切换账号。
         usageRevisionRef.current += 1
@@ -5651,6 +6047,7 @@ function CodexPage() {
           setUsageLimitState(null)
         }
         void refreshUsageLimits()
+        codexAccount.notification('account/updated', params)
         return
       case 'thread/started':
         if (params.thread) {
@@ -5745,7 +6142,10 @@ function CodexPage() {
         return
       }
       case 'turn/completed': {
-        if (params.turn) observeUsageLimitError(params.turn.error)
+        if (params.turn) {
+          observeUsageLimitError(params.turn.error)
+          codexAccount.observeError(params.turn.error)
+        }
         if (typeof params.threadId === 'string' && params.threadId !== '') {
           const completedThreadId = params.threadId
           const completedTurnId = params.turn && typeof params.turn.id === 'string' ? params.turn.id : ''
@@ -5928,6 +6328,7 @@ function CodexPage() {
         const error = asRecord(params.error)
         const message = error && typeof error.message === 'string' ? error.message : 'Codex 运行出错'
         observeUsageLimitError(error || params)
+        codexAccount.observeError(error || params)
         setAlert(params.willRetry ? `Codex 出错（正在重试）：${message}` : message)
         return
       }
@@ -6047,6 +6448,7 @@ function CodexPage() {
       }
     } catch (error) {
       observeUsageLimitError(error)
+      codexAccount.observeError(error)
       if (selectedIdRef.current === id) {
         const message = (error instanceof Error ? error.message : String(error)).trim() || '未知错误'
         setThreadLoadError({ threadId: id, message })
@@ -6390,6 +6792,7 @@ function CodexPage() {
       }
     } catch (error) {
       observeUsageLimitError(error)
+      codexAccount.observeError(error)
       const message = error instanceof Error ? error.message : String(error)
       if (steeringId) {
         const stillPending = pendingSteersRef.current.some((p) => p.id === steeringId)
@@ -7170,6 +7573,10 @@ function CodexPage() {
   const selectedTitleForHeader = selectedSummaryForTitle ? threadTitle(selectedSummaryForTitle) : ''
   const title = activeThread ? threadTitle(activeThread) : (selectedId ? (selectedTitleForHeader || (loadingThread ? '加载中…' : '新对话')) : '新对话')
   const catalogNotice = catalogRefreshNotice(catalogStatus)
+  const accountView = codexAccount.state
+  const accountStatusLabel = accountStatusText(accountView)
+  const accountSignInLabel = accountSignInActionText(accountView)
+  const accountBannerVisible = accountView.needsSignIn || Boolean(accountView.login)
   const modelCatalogFooter = [{
     type: 'label',
     id: 'model-catalog-summary',
@@ -7809,6 +8216,14 @@ function CodexPage() {
           onClick: jumpToBottom,
         }, '回到底部') : null,
         h('div', { className: 'cdx-composer-column' },
+          accountBannerVisible ? h('div', { className: 'cdx-account-banner' },
+            h('span', { className: 'cdx-account-banner-text', role: 'status' },
+              accountView.login ? '完成 ChatGPT 登录以连接账户。' : '需要登录 Codex；历史会话仍可查看。'),
+            h(P.Button, {
+              variant: 'ghost', size: 'sm', className: 'cdx-account-banner-btn',
+              'aria-label': accountView.login ? '打开对话设置查看登录码' : '打开对话设置登录 ChatGPT',
+              onClick: () => setSettingsOpen(true),
+            }, accountView.login ? '查看登录' : '登录')) : null,
           alert ? h('div', { className: 'cdx-alert' },
             h('span', { className: 'cdx-alert-text' }, alert),
             h(P.Button, {
@@ -8046,6 +8461,43 @@ function CodexPage() {
           'aria-label': '新对话的工作目录',
           onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
         })),
+      h('div', { key: 'account', className: 'cdx-account-section', 'aria-labelledby': 'cdx-account-title' },
+        h('h3', { id: 'cdx-account-title', className: 'cdx-account-title' }, 'OpenAI 账户'),
+        h('p', { className: 'cdx-account-status', role: 'status', 'aria-live': 'polite' }, accountStatusLabel),
+        h('div', { className: 'cdx-account-actions' },
+          h(P.Button, {
+            variant: 'outline', size: 'sm', className: 'cdx-account-btn',
+            disabled: !accountView.online || accountView.busy || Boolean(accountView.login),
+            title: accountView.account && !accountView.needsSignIn ? '登录另一个 ChatGPT 账户' : '使用 ChatGPT 设备码登录',
+            onClick: () => { void codexAccount.start() },
+          }, accountSignInLabel),
+          h(P.Button, {
+            variant: 'ghost', size: 'sm', className: 'cdx-account-refresh',
+            disabled: !accountView.online || accountView.busy || accountView.checking,
+            title: '重新检查账户状态',
+            onClick: () => { void codexAccount.refresh() },
+          }, accountView.checking ? '正在检查…' : '检查账户')),
+        accountView.login ? h('div', { className: 'cdx-account-login' },
+          h('div', { className: 'cdx-account-code-row' },
+            h('code', { className: 'cdx-account-code', 'aria-label': 'ChatGPT 登录码' }, accountView.login.userCode),
+            h(P.Button, {
+              variant: 'outline', size: 'sm', className: 'cdx-account-copy',
+              title: '复制登录码',
+              onClick: () => { void codexAccount.copy() },
+            }, '复制登录码')),
+          h('a', {
+            className: 'cdx-account-link', href: accountView.login.verificationUrl,
+            target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer',
+            title: '打开 ChatGPT 登录页面',
+          }, '打开登录页面'),
+          h('p', { className: 'cdx-account-note' }, '登录码最多 15 分钟内有效。在登录页面输入并授权后，这里会自动检查账户。'),
+          h(P.Button, {
+            variant: 'ghost', size: 'sm', className: 'cdx-account-cancel',
+            disabled: !accountView.online || accountView.busy,
+            title: '取消本次登录',
+            onClick: () => { void codexAccount.cancel() },
+          }, '取消登录')) : null,
+        h('p', { className: 'cdx-account-message', role: 'status', 'aria-live': 'polite' }, accountView.message)),
     ])) : null,
     workspaceManagerOpen ? h(WorkspaceManagerDialog, {
       open: true,
