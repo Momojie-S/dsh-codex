@@ -10,11 +10,17 @@ const start = source.indexOf('function loadStoredIdList(')
 const end = source.indexOf('function pinnedThreadLookupBatches(', start)
 assert.ok(start >= 0 && end > start, 'stored id list helper block must exist in client source')
 const snippet = source.slice(start, end) + `
-globalThis.__storedIdApi = { toggleStoredId, loadStoredFlag, saveStoredFlag, hiddenToolActivityAfterThreadStart }
+globalThis.__storedIdApi = { loadStoredIdList, saveStoredIdList, toggleStoredId, loadStoredFlag, saveStoredFlag, hiddenToolActivityAfterThreadStart }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-stored-id-helpers.js' })
 const api = context.__storedIdApi
+const runWithStoredIds = (storage) => {
+  const isolated = {}
+  if (storage !== undefined) isolated.localStorage = storage
+  vm.runInNewContext(snippet, isolated, { filename: 'client-stored-id-helpers.js' })
+  return isolated.__storedIdApi
+}
 
 test('toggleStoredId: toggles valid ids without mutating input, drops invalid values and enforces the cap', () => {
   const original = ['a', 'b', 'a', '', null, 42, 'c']
@@ -35,6 +41,48 @@ test('toggleStoredId: toggles valid ids without mutating input, drops invalid va
   assert.deepEqual(Array.from(api.toggleStoredId(undefined, 'x', 0)), ['x'])
   assert.deepEqual(Array.from(api.toggleStoredId(['a', 'b'], 'c', Number.NaN)), ['a', 'b', 'c'])
   assert.deepEqual(Array.from(api.toggleStoredId(forAppend, 'a', 1)), ['c'])
+})
+
+test('loadStoredIdList: validates JSON arrays, filters invalid ids, dedupes and keeps the latest 200', () => {
+  const values = new Map()
+  const storage = {
+    getItem(key) { return values.has(key) ? values.get(key) : null },
+    setItem(key, value) { values.set(key, String(value)) },
+  }
+  const storeApi = runWithStoredIds(storage)
+  assert.deepEqual(Array.from(storeApi.loadStoredIdList('ids')), [])
+  for (const raw of ['{broken', '{"a":1}', '"text"', '42', 'null', 'true', '']) {
+    values.set('ids', raw)
+    assert.deepEqual(Array.from(storeApi.loadStoredIdList('ids')), [])
+  }
+  values.set('ids', JSON.stringify(['a', 'a', '', 42, null, 'b', {}, 'c']))
+  assert.deepEqual(Array.from(storeApi.loadStoredIdList('ids')), ['a', 'b', 'c'])
+  values.set('ids', JSON.stringify(Array.from({ length: 205 }, (_, index) => `id-${index}`)))
+  const loaded = Array.from(storeApi.loadStoredIdList('ids'))
+  assert.equal(loaded.length, 200)
+  assert.equal(loaded[0], 'id-5')
+  assert.equal(loaded[199], 'id-204')
+})
+
+test('saveStoredIdList: serializes ids and both list helpers swallow missing or throwing storage', () => {
+  const values = new Map()
+  const storage = {
+    getItem(key) { return values.has(key) ? values.get(key) : null },
+    setItem(key, value) { values.set(key, String(value)) },
+  }
+  const storeApi = runWithStoredIds(storage)
+  storeApi.saveStoredIdList('ids', ['a', 'b'])
+  assert.equal(values.get('ids'), '["a","b"]')
+  assert.deepEqual(Array.from(storeApi.loadStoredIdList('ids')), ['a', 'b'])
+  storeApi.saveStoredIdList('ids', [])
+  assert.equal(values.get('ids'), '[]')
+  const unavailable = runWithStoredIds(undefined)
+  assert.deepEqual(Array.from(unavailable.loadStoredIdList('ids')), [])
+  assert.doesNotThrow(() => unavailable.saveStoredIdList('ids', ['a']))
+  const throwing = { getItem() { throw new Error('denied') }, setItem() { throw new Error('denied') } }
+  const throwingApi = runWithStoredIds(throwing)
+  assert.deepEqual(Array.from(throwingApi.loadStoredIdList('ids')), [])
+  assert.doesNotThrow(() => throwingApi.saveStoredIdList('ids', ['a']))
 })
 
 test('loadStoredFlag and saveStoredFlag: read only true, write boolean strings and swallow storage failures', () => {

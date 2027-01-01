@@ -1861,6 +1861,7 @@ function isAbsoluteCwd(value) {
 const WORKSPACE_STORAGE_KEY = 'dsh-codex-workspace-v1'
 const WORKSPACE_REGISTRY_STORAGE_KEY = 'dsh-codex-workspaces-v1'
 const WORKSPACE_COLLAPSED_STORAGE_KEY = 'dsh-codex-workspace-collapsed-v1'
+const WORKSPACE_MANAGER_COLLAPSED_STORAGE_KEY = 'dsh-codex-workspace-manager-collapsed-v1'
 const WORKSPACE_ALL_OPTION_ID = '__all__'
 const WORKSPACE_MANAGE_OPTION_ID = '__manage_workspaces__'
 const WORKSPACE_NAME_MAX_LENGTH = 80
@@ -4512,7 +4513,7 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
-  const [collapsedIds, setCollapsedIds] = useState([])
+  const [collapsedIds, setCollapsedIds] = useState(() => loadStoredIdList(WORKSPACE_MANAGER_COLLAPSED_STORAGE_KEY))
   const [renameKey, setRenameKey] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
   const [dragKey, setDragKey] = useState('')
@@ -4544,6 +4545,18 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentW
   useEffect(() => {
     if (!showFilter && filterQuery !== '') setFilterQuery('')
   }, [showFilter, filterQuery])
+  useEffect(() => {
+    saveStoredIdList(WORKSPACE_MANAGER_COLLAPSED_STORAGE_KEY, collapsedIds)
+  }, [collapsedIds])
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key === WORKSPACE_MANAGER_COLLAPSED_STORAGE_KEY || event.key === null) {
+        setCollapsedIds(loadStoredIdList(WORKSPACE_MANAGER_COLLAPSED_STORAGE_KEY))
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
   useEffect(() => {
     setCollapsedIds((current) => {
       if (current.length === 0) return current
