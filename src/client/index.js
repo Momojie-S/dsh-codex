@@ -78,6 +78,7 @@ const CSS = `
 .cdx-thread { display:flex; align-items:center; gap:0; width:100%; min-height:42px; padding:0; border:none; border-radius:12px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:13.5px; line-height:20px; }
 .cdx-thread:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
 .cdx-thread.selected { background:rgba(38,49,72,.06); }
+.cdx-thread.running { box-shadow:inset 2px 0 0 var(--dsw-alias-state-success-primary,#16a34a); }
 .cdx-thread-open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; min-height:42px; padding:7px 4px 7px 10px; border:none; border-radius:12px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .cdx-thread-pinbtn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:28px; height:28px; min-width:28px; margin-right:6px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; opacity:0; pointer-events:none; transition:opacity .12s ease, background .12s ease, color .12s ease; }
 .cdx-thread-pinbtn.pinned { opacity:1; pointer-events:auto; color:var(--dsw-alias-state-business-primary,#4176e6); }
@@ -86,6 +87,9 @@ const CSS = `
 .cdx-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cdx-thread-meta { display:flex; align-items:center; gap:6px; font-size:11.5px; line-height:16px; color:var(--dsw-alias-label-tertiary,#81858c); min-width:0; }
 .cdx-thread-meta > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-thread-meta > .cdx-thread-activity { display:inline-flex; align-items:center; gap:4px; flex:none; overflow:visible; text-overflow:clip; white-space:nowrap; color:var(--dsw-alias-state-success-primary,#15803d); }
+.cdx-thread-spinner { display:inline-flex; align-items:center; justify-content:center; flex:none; animation:cdx-thread-spin 1.1s linear infinite; }
+@keyframes cdx-thread-spin { to { transform:rotate(360deg); } }
 .cdx-thread-pending { display:inline-flex; align-items:center; flex:none; }
 .cdx-thread-time { flex:none; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-list-empty { padding:24px 10px; text-align:center; font-size:12px; color:var(--dsw-alias-label-tertiary,#81858c); line-height:1.7; }
@@ -362,6 +366,10 @@ const CSS = `
 @media (pointer: coarse) {
   .cdx-textarea, .cdx-search input, .cdx-cwd-field input, .cdx-question-input input, .cdx-cwd-input input { font-size:16px; }
   .cdx-thread-pinbtn { width:40px; height:40px; min-width:40px; border-radius:10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cdx-thread-spinner { animation:none; }
 }
 `
 
@@ -1059,6 +1067,28 @@ function threadSummary(raw) {
     status: status ? status.type || null : null,
     ephemeral: thread.ephemeral === true,
   }
+}
+
+function threadStatusType(status) {
+  if (typeof status === 'string') return status
+  if (status && typeof status === 'object' && typeof status.type === 'string') return status.type
+  return null
+}
+
+function threadStatusIsRunning(status) {
+  const type = threadStatusType(status)
+  return type === 'active' || type === 'running'
+}
+
+function resolveThreadRunning(thread, liveStatus, submitting) {
+  if (submitting === true) return true
+  if (!thread || typeof thread !== 'object') return false
+  return threadStatusIsRunning(liveStatus !== undefined ? liveStatus : thread.status)
+}
+
+function applyThreadLiveStatus(summary, liveStatus) {
+  if (!summary || typeof summary !== 'object') return summary
+  return liveStatus === undefined ? summary : { ...summary, status: liveStatus }
 }
 
 function normalizeThread(raw) {
@@ -2672,6 +2702,9 @@ function CodexPage() {
   const activeTurnRevisionsRef = useRef(new Map())
   const turnModelRequestsRef = useRef(new Set())
   const [, setTurnModelsVersion] = useState(0)
+  const liveThreadStatusesRef = useRef(new Map())
+  const submittingThreadIdsRef = useRef(new Set())
+  const [, setThreadActivityVersion] = useState(0)
   const initialUsageRef = useRef(null)
   if (initialUsageRef.current === null) {
     initialUsageRef.current = loadStoredUsageLimit() || { accountId: null, warning: null }
@@ -3118,14 +3151,18 @@ function CodexPage() {
       const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at' })
       if (epoch !== threadListEpochRef.current) return
       const removed = removedThreadIdsRef.current
+      const liveStatuses = liveThreadStatusesRef.current
       const data = (Array.isArray(result && result.data) ? result.data : [])
-        .map(threadSummary)
+        .map((raw) => {
+          const summary = threadSummary(raw)
+          return applyThreadLiveStatus(summary, liveStatuses.get(summary.id))
+        })
         .filter((thread) => thread.id && !removed.has(thread.id))
       const byId = new Map(data.map((thread) => [thread.id, thread]))
       const localSummaries = localThreadSummariesRef.current
       for (const [id, summary] of localSummaries) {
         if (removed.has(id) || byId.has(id)) continue
-        byId.set(id, summary)
+        byId.set(id, applyThreadLiveStatus(summary, liveStatuses.get(id)))
       }
       localSummaries.clear()
       setThreads([...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
@@ -3149,11 +3186,13 @@ function CodexPage() {
       const result = await rpc('thread/list', { limit: 100, sortKey: 'updated_at', cursor })
       if (epoch !== threadListEpochRef.current) return
       const removed = removedThreadIdsRef.current
+      const liveStatuses = liveThreadStatusesRef.current
       const data = Array.isArray(result && result.data) ? result.data : []
       setThreads((prev) => {
         const byId = new Map(prev.map((thread) => [thread.id, thread]))
         for (const raw of data) {
-          const summary = threadSummary(raw)
+          const rawSummary = threadSummary(raw)
+          const summary = applyThreadLiveStatus(rawSummary, liveStatuses.get(rawSummary.id))
           if (!summary.id || byId.has(summary.id) || removed.has(summary.id)) continue
           byId.set(summary.id, summary)
         }
@@ -3182,22 +3221,27 @@ function CodexPage() {
       const thread = result && result.thread
       if (!thread || typeof thread.id !== 'string' || thread.id !== id) return
       if (removedThreadIdsRef.current.has(id)) return
+      const liveStatus = liveThreadStatusesRef.current.get(id)
+      const summaryWithLive = applyThreadLiveStatus(threadSummary(thread), liveStatus)
       if (localThreadSummariesRef.current.has(id)) {
         const previous = localThreadSummariesRef.current.get(id)
-        const next = threadSummary(thread)
+        const next = { ...summaryWithLive }
         for (const key of Object.keys(next)) {
           if (next[key] === null || next[key] === undefined || next[key] === '') next[key] = previous[key]
         }
         localThreadSummariesRef.current.set(id, next)
       }
-      setThreads((prev) => upsertThreadSummary(prev, thread))
+      const threadWithLive = liveStatus === undefined
+        ? thread
+        : { ...thread, status: { ...(asRecord(thread.status) || {}), type: liveStatus } }
+      setThreads((prev) => upsertThreadSummary(prev, threadWithLive))
       setActiveThread((prev) => {
         if (!prev || prev.id !== id) return prev
-        const next = threadSummary(thread)
-        for (const key of Object.keys(next)) {
-          if (next[key] === null || next[key] === undefined || next[key] === '') next[key] = prev[key]
+        const merged = { ...summaryWithLive }
+        for (const key of Object.keys(merged)) {
+          if (merged[key] === null || merged[key] === undefined || merged[key] === '') merged[key] = prev[key]
         }
-        return { ...prev, ...next }
+        return { ...prev, ...merged }
       })
     } catch { /* 刷新摘要失败保留本地摘要 */ }
   }, [])
@@ -3256,18 +3300,26 @@ function CodexPage() {
     const previousIdentity = previous ? `${Boolean(previous.connected)}:${previous.lastConnectedAt ?? 'null'}` : ''
     const nextIdentity = merged ? `${Boolean(merged.connected)}:${merged.lastConnectedAt ?? 'null'}` : ''
     const connectionChanged = previousIdentity !== nextIdentity
-    if (connectionChanged) usageConnectionEpochRef.current += 1
+    if (connectionChanged) {
+      usageConnectionEpochRef.current += 1
+      for (const id of activeTurnIdsRef.current.keys()) {
+        bumpTrackedActiveTurnRevision(activeTurnRevisionsRef.current, id)
+      }
+      activeTurnIdsRef.current.clear()
+      liveThreadStatusesRef.current.clear()
+      submittingThreadIdsRef.current.clear()
+      setThreadActivityVersion((value) => value + 1)
+    }
     statusRef.current = merged
     setStatus(merged)
-    const wasConnected = Boolean(previous && previous.connected)
     const isConnected = Boolean(merged && merged.connected)
-    if (isConnected && !wasConnected) {
+    if (isConnected && connectionChanged) {
       void loadModels()
       void loadThreads()
       const id = selectedIdRef.current
       if (id) void refreshActive(id)
+      void usageRefreshRef.current()
     }
-    if (isConnected && connectionChanged) void usageRefreshRef.current()
   }, [loadModels, loadThreads, refreshActive])
 
   const refreshStatus = useCallback(async () => {
@@ -3327,6 +3379,30 @@ function CodexPage() {
   }
   eventHandlerRef.current = handleEvent
 
+  const rememberThreadActivityStatus = (threadId, status) => {
+    if (typeof threadId !== 'string' || threadId === '') return
+    const type = threadStatusType(status)
+    if (type === null || type === '') liveThreadStatusesRef.current.delete(threadId)
+    else liveThreadStatusesRef.current.set(threadId, type)
+    setThreadActivityVersion((value) => value + 1)
+  }
+
+  const forgetThreadActivity = (threadId) => {
+    if (typeof threadId !== 'string' || threadId === '') return
+    const hadLive = liveThreadStatusesRef.current.delete(threadId)
+    const hadSubmitting = submittingThreadIdsRef.current.delete(threadId)
+    if (hadLive || hadSubmitting) setThreadActivityVersion((value) => value + 1)
+  }
+
+  const setThreadSubmitting = (threadId, submitting) => {
+    if (typeof threadId !== 'string' || threadId === '') return
+    const ids = submittingThreadIdsRef.current
+    const had = ids.has(threadId)
+    if (submitting === true) ids.add(threadId)
+    else ids.delete(threadId)
+    if (had !== (submitting === true)) setThreadActivityVersion((value) => value + 1)
+  }
+
   const rememberLocalThread = (raw) => {
     const summary = threadSummary(raw)
     if (summary.id) localThreadSummariesRef.current.set(summary.id, summary)
@@ -3334,7 +3410,12 @@ function CodexPage() {
   }
 
   const upsertThreadSummaryState = (raw) => {
-    setThreads((prev) => upsertThreadSummary(prev, raw))
+    const summary = threadSummary(raw)
+    const liveStatus = liveThreadStatusesRef.current.get(summary.id)
+    const rawWithLive = liveStatus === undefined
+      ? raw
+      : { ...(asRecord(raw) || {}), status: { ...(asRecord(raw && raw.status) || {}), type: liveStatus } }
+    setThreads((prev) => upsertThreadSummary(prev, rawWithLive))
   }
 
   const reconcilePendingSteerItem = (threadId, turnId, item) => {
@@ -3413,9 +3494,9 @@ function CodexPage() {
       }
       case 'thread/status/changed': {
         const id = params.threadId
-        const statusObj = asRecord(params.status) || {}
-        const type = statusObj.type || null
+        const type = threadStatusType(params.status) || null
         if (typeof id === 'string' && id !== '') {
+          rememberThreadActivityStatus(id, type)
           if (type !== 'active') setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
           else bumpTrackedActiveTurnRevision(activeTurnRevisionsRef.current, id)
         }
@@ -3429,6 +3510,7 @@ function CodexPage() {
         if (typeof id === 'string' && id !== '') {
           removedThreadIdsRef.current.add(id)
           localThreadSummariesRef.current.delete(id)
+          forgetThreadActivity(id)
           setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
         }
         setThreads((prev) => prev.filter((t) => t.id !== id))
@@ -3460,10 +3542,15 @@ function CodexPage() {
       }
       case 'turn/started': {
         const startedTurn = asRecord(params.turn)
-        if (typeof params.threadId === 'string' && params.threadId !== '' && startedTurn && typeof startedTurn.id === 'string' && startedTurn.id !== '') {
-          setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, params.threadId, startedTurn.id)
-          rememberNotificationTurnModel(params.threadId, startedTurn)
-          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== params.threadId || p.turnId === startedTurn.id))
+        const startedThreadId = typeof params.threadId === 'string' && params.threadId !== '' ? params.threadId : ''
+        if (startedThreadId !== '') {
+          rememberThreadActivityStatus(startedThreadId, 'active')
+          setThreads((prev) => prev.map((t) => (t.id === startedThreadId ? { ...t, status: 'active' } : t)))
+        }
+        if (startedThreadId !== '' && startedTurn && typeof startedTurn.id === 'string' && startedTurn.id !== '') {
+          setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, startedThreadId, startedTurn.id)
+          rememberNotificationTurnModel(startedThreadId, startedTurn)
+          updatePendingSteers((prev) => prev.filter((p) => p.threadId !== startedThreadId || p.turnId === startedTurn.id))
         }
         if (params.threadId !== activeId) return
         if (!params.turn) return
@@ -3481,6 +3568,9 @@ function CodexPage() {
           if (completedTurnId === '' || activeTurnIdsRef.current.get(completedThreadId) === completedTurnId) {
             setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, completedThreadId, '')
           }
+          const completedTurnStillActive = activeTurnIdsRef.current.get(completedThreadId) || ''
+          const completedStatus = completedTurnStillActive === '' ? 'idle' : 'active'
+          rememberThreadActivityStatus(completedThreadId, completedStatus)
           rememberNotificationTurnModel(completedThreadId, params.turn)
           updatePendingSteers((prev) => prev.filter((p) => p.threadId !== completedThreadId || (completedTurnId !== '' && p.turnId !== completedTurnId)))
           const rawCompletedAt = params.turn && typeof params.turn.completedAt === 'number' && Number.isFinite(params.turn.completedAt) ? params.turn.completedAt : null
@@ -3489,9 +3579,10 @@ function CodexPage() {
             let changed = false
             const next = prev.map((t) => {
               if (t.id !== completedThreadId) return t
-              if (completedAt <= (t.updatedAt || 0)) return t
+              const nextUpdatedAt = completedAt > (t.updatedAt || 0) ? completedAt : t.updatedAt
+              if (t.status === completedStatus && nextUpdatedAt === t.updatedAt) return t
               changed = true
-              return { ...t, updatedAt: completedAt }
+              return { ...t, status: completedStatus, updatedAt: nextUpdatedAt }
             })
             return changed ? next.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) : prev
           })
@@ -3776,6 +3867,7 @@ function CodexPage() {
     storeDraft(targetDraftKey, '')
     let steeringId = null
     let steeringThreadId = null
+    let submittingThreadId = null
     try {
       let threadId = selectedIdRef.current
       const liveThread = activeThread
@@ -3883,11 +3975,15 @@ function CodexPage() {
         }
       }
       const turnStartRevision = activeTurnRevisionsRef.current.get(threadId) || 0
+      submittingThreadId = threadId
+      setThreadSubmitting(threadId, true)
       const turnResult = await rpc('turn/start', turnParams)
+      if (removedThreadIdsRef.current.has(threadId)) return
       const startedTurn = asRecord(turnResult && turnResult.turn)
+      const startedTurnId = startedTurn && typeof startedTurn.id === 'string' ? startedTurn.id : ''
+      const startedTurnStatus = startedTurn && typeof startedTurn.status === 'string' ? startedTurn.status : ''
       if (startedTurn) {
         setActiveThread((prev) => (prev && prev.id === threadId ? upsertTurn(prev, startedTurn) : prev))
-        const startedTurnId = typeof startedTurn.id === 'string' ? startedTurn.id : ''
         if (startedTurnId !== '') {
           if (validTurnModel(startedTurn.model)) {
             if (rememberTurnModel(turnModelsRef.current, threadId, startedTurnId, startedTurn.model)) {
@@ -3897,7 +3993,7 @@ function CodexPage() {
           }
           const currentTurnId = activeTurnIdsRef.current.get(threadId) || ''
           const revisionNow = activeTurnRevisionsRef.current.get(threadId) || 0
-          const canTrack = startedTurn.status === 'inProgress' && (
+          const canTrack = startedTurnStatus === 'inProgress' && (
             currentTurnId === startedTurnId ||
             (currentTurnId === '' && revisionNow === turnStartRevision)
           )
@@ -3907,6 +4003,26 @@ function CodexPage() {
             }
             void refreshActiveTurnModel(threadId, startedTurnId)
           }
+          const trackedAfterResponse = activeTurnIdsRef.current.get(threadId) || ''
+          if (startedTurnStatus === 'inProgress') {
+            if (canTrack) rememberThreadActivityStatus(threadId, 'active')
+          } else if (trackedAfterResponse === '' || trackedAfterResponse === startedTurnId) {
+            if (trackedAfterResponse === startedTurnId) {
+              setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, threadId, '')
+            }
+            rememberThreadActivityStatus(threadId, 'idle')
+          }
+        }
+      }
+      if (!startedTurn || startedTurnId === '') {
+        const trackedAfterResponse = activeTurnIdsRef.current.get(threadId) || ''
+        const revisionAfterResponse = activeTurnRevisionsRef.current.get(threadId) || 0
+        if (startedTurnStatus === 'inProgress') {
+          if (trackedAfterResponse === '' && revisionAfterResponse === turnStartRevision) {
+            rememberThreadActivityStatus(threadId, 'active')
+          }
+        } else if (trackedAfterResponse === '' && revisionAfterResponse === turnStartRevision) {
+          rememberThreadActivityStatus(threadId, 'idle')
         }
       }
     } catch (error) {
@@ -3934,6 +4050,7 @@ function CodexPage() {
         if (!forgottenDraftIdsRef.current.has(targetDraftKey) && (threadDraftsRef.current.get(targetDraftKey) || '') === '') storeDraft(targetDraftKey, text)
       }
     } finally {
+      if (submittingThreadId) setThreadSubmitting(submittingThreadId, false)
       setBusy(false)
     }
   }
@@ -4027,6 +4144,7 @@ function CodexPage() {
     if (typeof id === 'string' && id !== '') {
       removedThreadIdsRef.current.add(id)
       localThreadSummariesRef.current.delete(id)
+      forgetThreadActivity(id)
       setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
     }
     setThreads((prev) => prev.filter((t) => t.id !== id))
@@ -4602,13 +4720,16 @@ function CodexPage() {
           group.items.map((thread) => {
             const pendingCount = pendingThreadCounts.get(thread.id) || 0
             const pinned = pinnedSet.has(thread.id)
+            const liveStatus = liveThreadStatusesRef.current.get(thread.id)
+            const running = resolveThreadRunning(thread, liveStatus, submittingThreadIdsRef.current.has(thread.id))
             return h('div', {
               key: thread.id,
-              className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}${pinned ? ' pinned' : ''}`,
+              className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}${pinned ? ' pinned' : ''}${running ? ' running' : ''}`,
             },
               h('button', {
                 type: 'button',
                 className: 'cdx-thread-open',
+                'aria-busy': running ? 'true' : 'false',
                 onClick: () => { void openThread(thread.id) },
                 title: threadTitle(thread),
               },
@@ -4617,7 +4738,9 @@ function CodexPage() {
                   h('span', { className: 'cdx-thread-meta' },
                     pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
                     thread.model ? h('span', null, thread.model) : null,
-                    thread.status === 'active' || thread.status === 'running' ? h('span', null, '运行中') : null)),
+                    running ? h('span', { className: 'cdx-thread-activity' },
+                      h('span', { className: 'cdx-thread-spinner', 'aria-hidden': 'true' }, h(P.IconLoadingOutlineRegular, { size: 12 })),
+                      h('span', null, '运行中')) : null)),
                 h('span', { className: 'cdx-thread-time' }, formatRelative(thread.updatedAt))),
               h('button', {
                 type: 'button',
