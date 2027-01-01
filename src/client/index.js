@@ -163,6 +163,10 @@ const CSS = `
 .cdx-welcome-mark { margin-bottom:14px; color:var(--dsw-alias-label-primary,#0f1115); }
 .cdx-welcome-title { font-size:22px; line-height:30px; font-weight:600; letter-spacing:.2px; margin-bottom:6px; }
 .cdx-welcome-sub { font-size:13px; line-height:22px; color:var(--dsw-alias-label-tertiary,#81858c); max-width:460px; }
+.cdx-load-error { display:flex; flex-direction:column; align-items:center; gap:8px; width:100%; max-width:460px; margin:14vh auto 0; padding:20px 20px 18px; border-radius:16px; border:0.5px solid var(--dsw-alias-state-error-primary,#d64545); background:color-mix(in srgb, var(--dsw-alias-state-error-primary,#d64545) 6%, var(--dsw-alias-bg-layer-1,#fff)); text-align:center; min-width:0; }
+.cdx-load-error-title { font-size:15px; line-height:22px; font-weight:600; color:var(--dsw-alias-state-error-primary,#d64545); }
+.cdx-load-error-text { max-width:100%; font-size:13px; line-height:20px; color:var(--dsw-alias-label-secondary,#61666b); white-space:pre-wrap; overflow-wrap:anywhere; }
+.cdx-load-retry.cdx-load-retry { height:36px; min-height:36px; margin-top:2px; padding:0 16px; font-size:13px; border-radius:10px; }
 .cdx-msg-user { display:flex; justify-content:flex-end; margin-top:8px; min-width:0; }
 .cdx-msg-search-hit { border-radius:12px; outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:4px; }
 .cdx-msg-user.cdx-msg-search-hit { outline:none; }
@@ -371,6 +375,8 @@ const CSS = `
   .cdx-archived-row-title { font-size:14px; line-height:21px; }
   .cdx-archived-restore.cdx-archived-restore { height:34px; min-height:34px; padding:0 10px; font-size:13px; }
   .cdx-load-more.cdx-load-more { height:40px; min-height:40px; padding:0 14px; font-size:13px; }
+  .cdx-load-error { margin:10vh auto 0; padding:16px 14px 14px; border-radius:14px; }
+  .cdx-load-retry.cdx-load-retry { height:40px; min-height:40px; padding:0 18px; font-size:14px; }
   .cdx-side-foot { padding:10px 14px 12px; }
   .cdx-header { padding:8px 10px 0; }
   .cdx-title-row { min-height:40px; gap:8px; }
@@ -3125,6 +3131,7 @@ function CodexPage() {
   const [activeThread, setActiveThread] = useState(null)
   const activeThreadRef = useRef(null)
   const [loadingThread, setLoadingThread] = useState(false)
+  const [threadLoadError, setThreadLoadError] = useState(null)
   const [showJumpToBottom, setShowJumpToBottom] = useState(false)
   const [jumpRequestSeq, setJumpRequestSeq] = useState(0)
   const [pending, setPending] = useState([])
@@ -4299,6 +4306,7 @@ function CodexPage() {
           forgetThreadActivity(id)
           forgetThreadPromptHistory(id)
           setTrackedActiveTurn(activeTurnIdsRef.current, activeTurnRevisionsRef.current, id, '')
+          setThreadLoadError((prev) => (prev && prev.threadId === id ? null : prev))
         }
         setThreads((prev) => prev.filter((t) => t.id !== id))
         setServerSearchResults((prev) => prev.filter((t) => t.id !== id))
@@ -4310,6 +4318,7 @@ function CodexPage() {
           selectedIdRef.current = null
           setSelectedId(null)
           setActiveThread(null)
+          setThreadLoadError(null)
           setPane('list')
         }
         return
@@ -4551,6 +4560,7 @@ function CodexPage() {
     setArchivedView(false)
     setSearchJump(null)
     setActiveThread(null)
+    setThreadLoadError(null)
     setLoadingThread(false)
     setAlert('')
     updatePendingSteers(() => [])
@@ -4602,6 +4612,7 @@ function CodexPage() {
     setSelectedId(id)
     setLoadingThread(true)
     setActiveThread(null)
+    setThreadLoadError(null)
     updatePendingSteers((prev) => prev.filter((p) => p.threadId !== id))
     setAlert('')
     forceScrollRef.current = true
@@ -4625,7 +4636,10 @@ function CodexPage() {
       }
     } catch (error) {
       observeUsageLimitError(error)
-      if (selectedIdRef.current === id) setAlert(error instanceof Error ? error.message : String(error))
+      if (selectedIdRef.current === id) {
+        const message = (error instanceof Error ? error.message : String(error)).trim() || '未知错误'
+        setThreadLoadError({ threadId: id, message })
+      }
     } finally {
       if (selectedIdRef.current === id) setLoadingThread(false)
     }
@@ -4975,6 +4989,7 @@ function CodexPage() {
       selectedIdRef.current = null
       setSelectedId(null)
       setActiveThread(null)
+      setThreadLoadError(null)
       setPane('list')
     }
   }
@@ -5421,7 +5436,11 @@ function CodexPage() {
   const sidebarRail = !mobileLayout && sidebarCollapsed
   const sidebarMax = sidebarMaxWidth(layoutWidth)
   const sidebarWidth = clampSidebarWidth(sidebarPreferredWidth, layoutWidth)
-  const title = activeThread ? threadTitle(activeThread) : (selectedId && loadingThread ? '加载中…' : '新对话')
+  const selectedSummaryForTitle = selectedId
+    ? (threads.find((t) => t && t.id === selectedId) || serverSearchResults.find((t) => t && t.id === selectedId) || null)
+    : null
+  const selectedTitleForHeader = selectedSummaryForTitle ? threadTitle(selectedSummaryForTitle) : ''
+  const title = activeThread ? threadTitle(activeThread) : (selectedId ? (selectedTitleForHeader || (loadingThread ? '加载中…' : '新对话')) : '新对话')
   const catalogNotice = catalogRefreshNotice(catalogStatus)
   const modelCatalogFooter = [{
     type: 'label',
@@ -5590,6 +5609,7 @@ function CodexPage() {
     ...orderedNormalGroups,
   ]
   const canFork = Boolean(selectedId && activeThread)
+  const loadErrorVisible = Boolean(!loadingThread && !activeThread && selectedId && threadLoadError && threadLoadError.threadId === selectedId)
 
   const setSidebarWidth = (value, persist = false) => {
     const width = clampSidebarWidth(value, layoutWidthRef.current)
@@ -5932,7 +5952,16 @@ function CodexPage() {
       h('div', { className: 'cdx-scroll', id: 'cdx-message-scroll', ref: scrollRef, onScroll: handleScroll },
         h('div', { className: 'cdx-column' },
           loadingThread ? h('div', { className: 'cdx-loading' }, '正在加载会话…') : null,
-          !loadingThread && !activeThread ? h('div', { className: 'cdx-welcome' },
+          loadErrorVisible ? h('div', { className: 'cdx-load-error', role: 'alert', 'aria-atomic': 'true' },
+            h('div', { className: 'cdx-load-error-title' }, '加载会话失败'),
+            h('div', { className: 'cdx-load-error-text' }, threadLoadError.message),
+            h(P.Button, {
+              variant: 'outline', size: 'md', className: 'cdx-load-retry',
+              'aria-label': '重试加载会话',
+              icon: h(P.IconRefreshOutlineRegular, { size: 14 }),
+              onClick: () => { if (selectedId) void openThread(selectedId) },
+            }, '重试')) : null,
+          !loadingThread && !activeThread && !loadErrorVisible ? h('div', { className: 'cdx-welcome' },
             h('div', { className: 'cdx-welcome-mark' }, h(CodexMark, { size: 44 })),
             h('div', { className: 'cdx-welcome-title' }, 'Codex'),
             h('div', { className: 'cdx-welcome-sub' }, '对话与历史由独立 Codex 服务端保存。在下方输入消息开始，或从会话列表打开已有对话。')) : null,
