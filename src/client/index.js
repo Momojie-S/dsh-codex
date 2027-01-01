@@ -2897,6 +2897,7 @@ function CodexPage() {
   const layoutWidthRef = useRef(layoutWidth)
   const [sidebarResizing, setSidebarResizing] = useState(false)
   const sidebarDragRef = useRef(null)
+  const sidebarToggleRef = useRef(null)
   const rootRef = useRef(null)
   const [modeId, setModeId] = useState(initialModeId)
   const modeIdRef = useRef(initialModeId)
@@ -5087,6 +5088,15 @@ function CodexPage() {
   const toggleSidebarCollapsed = () => {
     if (mobileLayout) return
     const next = !sidebarCollapsed
+    if (next) {
+      if (sidebarDragRef.current) {
+        sidebarDragRef.current = null
+        setSidebarResizing(false)
+        saveSidebarPreferredWidth(sidebarStorageObject(), sidebarPreferredWidthRef.current)
+      }
+      const toggle = sidebarToggleRef.current
+      if (toggle && typeof toggle.focus === 'function') toggle.focus()
+    }
     setSidebarCollapsed(next)
     saveSidebarCollapsed(sidebarStorageObject(), next)
   }
@@ -5174,6 +5184,7 @@ function CodexPage() {
               portal: true,
             }, h(P.Button, {
               variant: 'ghost', size: 'sm', className: 'cdx-icon-btn cdx-side-toggle',
+              ref: sidebarToggleRef,
               'aria-label': sidebarCollapsed ? '展开会话列表' : '收起会话列表',
               'aria-expanded': !sidebarCollapsed,
               icon: h(P.IconPanelLeftOutlineRegular, { size: 16 }),
