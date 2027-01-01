@@ -387,6 +387,7 @@ const CSS = `
 .cdx-wm-heading { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0; }
 .cdx-wm-title { font-size:13px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
 .cdx-wm-default-badge { flex:none; display:inline-block; padding:0 5px; border-radius:999px; font-size:11px; line-height:17px; font-weight:500; color:var(--dsw-alias-state-business-primary,#4176e6); background:color-mix(in srgb, var(--dsw-alias-state-business-primary,#4176e6) 12%, transparent); }
+.cdx-wm-current-badge { flex:none; display:inline-block; padding:0 5px; border-radius:999px; font-size:11px; line-height:17px; font-weight:500; color:color-mix(in srgb, var(--dsw-alias-state-success-primary,#16a34a) 48%, var(--dsw-alias-label-primary,#0f1115)); background:color-mix(in srgb, var(--dsw-alias-state-success-primary,#16a34a) 12%, transparent); }
 .cdx-wm-path { font-size:11.5px; line-height:17px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
 .cdx-wm-actions { flex:none; display:flex; align-items:center; gap:4px; }
 .cdx-wm-action.cdx-wm-action { height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; }
@@ -3788,7 +3789,7 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
-function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onResetOrder, onClose }) {
+function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], currentWorkspaceId = '', canResetOrder, onAdd, onRename, onMove, onReorder, onSetDefault, onRemove, onRestore, onResetOrder, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
   const [filterQuery, setFilterQuery] = useState('')
@@ -4059,6 +4060,7 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], canReset
         const first = index === 0
         const last = index === visibleOptions.length - 1
         const isDefault = option.isDefault === true
+        const isCurrent = currentWorkspaceId !== '' && currentWorkspaceId === option.id
         const orderLocked = filterActive
         const dragAvailable = options.length >= 2
         const canDrag = dragAvailable && !orderLocked && !renaming
@@ -4069,6 +4071,7 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], canReset
           className: 'cdx-wm-row',
           role: 'listitem',
           'data-workspace-row': option.id,
+          'aria-current': isCurrent ? 'true' : undefined,
           'data-dragging': dragging ? '' : undefined,
           'data-drop-target': placement || undefined,
           onDragOver: dragAvailable && !orderLocked && !renaming ? (event) => dragOverOption(option, event) : undefined,
@@ -4087,7 +4090,8 @@ function WorkspaceManagerDialog({ open, options, hiddenWorkspaces = [], canReset
           h('div', { className: 'cdx-wm-main' },
             h('div', { className: 'cdx-wm-heading' },
               h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
-              isDefault ? h('span', { className: 'cdx-wm-default-badge' }, '默认') : null),
+              isDefault ? h('span', { className: 'cdx-wm-default-badge' }, '默认') : null,
+              isCurrent ? h('span', { className: 'cdx-wm-current-badge' }, '当前') : null),
             h('div', { className: 'cdx-wm-path', title: option.description }, option.description)),
           renaming
             ? h('div', { className: 'cdx-wm-rename' },
@@ -7778,6 +7782,7 @@ function CodexPage() {
       open: true,
       options: workspaceOptions,
       hiddenWorkspaces: hiddenWorkspaceOptions,
+      currentWorkspaceId: selectedWorkspaceKey,
       canResetOrder: workspaceRegistry.order.length > 0,
       onAdd: addManagedWorkspace,
       onRename: renameManagedWorkspace,
