@@ -352,6 +352,26 @@ const CSS = `
 .cdx-cwd-input input { width:100%; font-size:14px; }
 .cdx-dialog-hint { font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary,#81858c); }
 .cdx-dialog-error { font-size:12px; line-height:18px; color:var(--dsw-alias-state-error-primary,#d64545); }
+.cdx-workspace-manager-dialog.cdx-workspace-manager-dialog { max-height:100%; }
+.cdx-workspace-manager-content.cdx-workspace-manager-content { min-height:0; overflow:hidden; }
+.cdx-workspace-manager-content.cdx-workspace-manager-content > :last-child { flex:1 1 auto; min-height:0; overflow-y:auto; }
+.cdx-workspace-manager { display:flex; flex-direction:column; gap:8px; min-width:0; }
+.cdx-wm-add { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
+.cdx-wm-add-input { flex:1 1 200px; min-width:0; height:36px; }
+.cdx-wm-add-input input { font-size:13px; }
+.cdx-wm-add-btn.cdx-wm-add-btn { flex:none; height:36px; min-height:36px; padding:0 12px; font-size:13px; border-radius:10px; gap:4px; }
+.cdx-wm-list { display:flex; flex-direction:column; min-width:0; margin-top:4px; }
+.cdx-wm-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
+.cdx-wm-row:last-child { border-bottom:none; }
+.cdx-wm-main { flex:1 1 180px; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.cdx-wm-title { font-size:13px; line-height:20px; font-weight:500; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
+.cdx-wm-path { font-size:11.5px; line-height:17px; color:var(--dsw-alias-label-tertiary,#81858c); overflow-wrap:anywhere; }
+.cdx-wm-actions { flex:none; display:flex; align-items:center; gap:4px; }
+.cdx-wm-action.cdx-wm-action { height:30px; min-height:30px; padding:0 8px; font-size:12px; border-radius:9px; }
+.cdx-wm-rename { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.cdx-wm-rename-input { flex:1 1 160px; min-width:110px; height:34px; }
+.cdx-wm-rename-input input { font-size:13px; }
+.cdx-wm-add-input input, .cdx-wm-rename-input input { align-self:stretch; height:100%; }
 .cdx-cwd-field { display:flex; flex:1; min-width:120px; max-width:340px; }
 .cdx-cwd-field input { font-size:12px; }
 .cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; min-width:0; max-width:none; height:38px; }
@@ -395,6 +415,11 @@ const CSS = `
   .cdx-workspace-row { margin-top:10px; }
   .cdx-workspace-caption { font-size:12.5px; line-height:18px; }
   .cdx-workspace-picker.cdx-workspace-picker { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
+  .cdx-wm-add-input { height:40px; }
+  .cdx-wm-rename-input { height:40px; }
+  .cdx-wm-add-input input, .cdx-wm-rename-input input { font-size:16px; }
+  .cdx-wm-add-btn.cdx-wm-add-btn { height:40px; min-height:40px; font-size:14px; }
+  .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-new-btn.cdx-new-btn { height:44px; font-size:15px; }
   .cdx-search-row { margin-top:10px; }
   .cdx-search { margin-top:0; height:40px; padding:0 10px; }
@@ -1466,7 +1491,10 @@ function isAbsoluteCwd(value) {
 }
 
 const WORKSPACE_STORAGE_KEY = 'dsh-codex-workspace-v1'
+const WORKSPACE_REGISTRY_STORAGE_KEY = 'dsh-codex-workspaces-v1'
 const WORKSPACE_ALL_OPTION_ID = '__all__'
+const WORKSPACE_MANAGE_OPTION_ID = '__manage_workspaces__'
+const WORKSPACE_NAME_MAX_LENGTH = 80
 
 function workspacePathKey(value) {
   const raw = typeof value === 'string' ? value.trim() : ''
@@ -1509,21 +1537,131 @@ function workspaceSuffix(path, peerPaths) {
   return suffixAt(parts, count)
 }
 
-function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [] } = {}) {
+function normalizeWorkspaceName(value) {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  return Array.from(trimmed).slice(0, WORKSPACE_NAME_MAX_LENGTH).join('').trim()
+}
+
+function emptyWorkspaceRegistry() {
+  return { custom: [], names: [], hidden: [] }
+}
+
+function normalizeWorkspaceRegistry(value) {
+  const raw = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const custom = []
+  const seenCustom = new Set()
+  for (const item of Array.isArray(raw.custom) ? raw.custom : []) {
+    const cwd = typeof item === 'string' ? item.trim() : ''
+    if (!isUsableWorkspaceCwd(cwd)) continue
+    const id = workspacePathKey(cwd)
+    if (seenCustom.has(id)) continue
+    seenCustom.add(id)
+    custom.push(cwd)
+  }
+  const names = []
+  const seenNames = new Set()
+  for (const item of Array.isArray(raw.names) ? raw.names : []) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const id = typeof item.id === 'string' ? workspacePathKey(item.id) : ''
+    const name = normalizeWorkspaceName(item.name)
+    if (id === '' || name === '' || seenNames.has(id)) continue
+    seenNames.add(id)
+    names.push({ id, name })
+  }
+  const hidden = []
+  const seenHidden = new Set()
+  for (const item of Array.isArray(raw.hidden) ? raw.hidden : []) {
+    const id = typeof item === 'string' ? workspacePathKey(item) : ''
+    if (id === '' || seenHidden.has(id)) continue
+    seenHidden.add(id)
+    hidden.push(id)
+  }
+  return { custom, names, hidden }
+}
+
+function loadWorkspaceRegistry(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return emptyWorkspaceRegistry()
+    const raw = storage.getItem(WORKSPACE_REGISTRY_STORAGE_KEY)
+    if (typeof raw !== 'string' || raw.trim() === '') return emptyWorkspaceRegistry()
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.version !== 1) return emptyWorkspaceRegistry()
+    return normalizeWorkspaceRegistry(parsed)
+  } catch {
+    return emptyWorkspaceRegistry()
+  }
+}
+
+function saveWorkspaceRegistry(storage, registry) {
+  try {
+    if (!storage || typeof storage.setItem !== 'function') return
+    storage.setItem(WORKSPACE_REGISTRY_STORAGE_KEY, JSON.stringify({ version: 1, ...normalizeWorkspaceRegistry(registry) }))
+  } catch { /* 存储不可用时保留当前页面工作区管理 */ }
+}
+
+function workspaceRegistryAdd(registry, cwd) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const raw = typeof cwd === 'string' ? cwd.trim() : ''
+  if (!isUsableWorkspaceCwd(raw)) return current
+  const id = workspacePathKey(raw)
+  const custom = current.custom.slice()
+  if (!custom.some((item) => workspacePathKey(item) === id)) custom.push(raw)
+  return {
+    custom,
+    names: current.names.slice(),
+    hidden: current.hidden.filter((key) => key !== id),
+  }
+}
+
+function workspaceRegistryRename(registry, workspaceKey, name) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const id = workspacePathKey(workspaceKey)
+  if (id === '') return current
+  const label = normalizeWorkspaceName(name)
+  const names = current.names.filter((entry) => entry.id !== id)
+  if (label !== '') names.push({ id, name: label })
+  return { custom: current.custom.slice(), names, hidden: current.hidden.slice() }
+}
+
+function workspaceRegistryRemove(registry, workspaceKey) {
+  const current = normalizeWorkspaceRegistry(registry)
+  const id = workspacePathKey(workspaceKey)
+  if (id === '') return current
+  return {
+    custom: current.custom.filter((item) => workspacePathKey(item) !== id),
+    names: current.names.filter((entry) => entry.id !== id),
+    hidden: current.hidden.includes(id) ? current.hidden.slice() : [...current.hidden, id],
+  }
+}
+
+function workspaceRegistryHides(registry, workspaceKey) {
+  const id = workspacePathKey(workspaceKey)
+  if (id === '') return false
+  return normalizeWorkspaceRegistry(registry).hidden.includes(id)
+}
+
+function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], registry = null } = {}) {
+  const reg = normalizeWorkspaceRegistry(registry)
+  const hidden = new Set(reg.hidden)
+  const nameById = new Map(reg.names.map((entry) => [entry.id, entry.name]))
   const ordered = []
   const seen = new Set()
   const add = (value) => {
     const raw = typeof value === 'string' ? value.trim() : ''
     if (!isUsableWorkspaceCwd(raw)) return
     const id = workspacePathKey(raw)
-    if (seen.has(id)) return
+    if (hidden.has(id) || seen.has(id)) return
     seen.add(id)
     ordered.push({ id, cwd: raw })
   }
+  for (const value of reg.custom) add(value)
   add(defaultCwd)
   for (const thread of Array.isArray(threads) ? threads : []) add(thread && thread.cwd)
   for (const value of Array.isArray(extraCwds) ? extraCwds : []) add(value)
-  const bases = ordered.map((item) => workspaceLabel(item.cwd) || item.cwd)
+  const autoLabels = ordered.map((item) => workspaceLabel(item.cwd) || item.cwd)
+  const customNames = ordered.map((item) => nameById.get(item.id) || '')
+  const bases = ordered.map((item, index) => customNames[index] || autoLabels[index])
   const counts = new Map()
   for (const base of bases) counts.set(base, (counts.get(base) || 0) + 1)
   return ordered.map((item, index) => {
@@ -1536,7 +1674,7 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [] }
       const suffix = workspaceSuffix(item.cwd, peers)
       if (suffix !== '') text = `${base} (${suffix})`
     }
-    return { id: item.id, cwd: item.cwd, text, label: text, description: item.cwd }
+    return { id: item.id, cwd: item.cwd, text, label: text, description: item.cwd, customName: customNames[index], autoLabel: autoLabels[index] }
   })
 }
 
@@ -3477,6 +3615,171 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
   }, h('div', { className: 'cdx-approval-text' }, '删除后对话会从 Codex 服务端移除，且无法恢复。'))
 }
 
+function WorkspaceManagerDialog({ open, options, onAdd, onRename, onRemove, onClose }) {
+  const [addDraft, setAddDraft] = useState('')
+  const [addError, setAddError] = useState('')
+  const [renameKey, setRenameKey] = useState('')
+  const [renameDraft, setRenameDraft] = useState('')
+  const renameInputRef = useRef(null)
+  const pendingFocusRef = useRef(null)
+  const optionSignature = options.map((option) => option.id).join('\u0001')
+  useEffect(() => {
+    if (renameKey === '') return
+    const input = renameInputRef.current
+    if (input && typeof input.focus === 'function') input.focus()
+  }, [renameKey])
+  useEffect(() => {
+    if (renameKey !== '' && !options.some((option) => option.id === renameKey)) {
+      setRenameKey('')
+      setRenameDraft('')
+    }
+  }, [options, renameKey])
+  useEffect(() => {
+    if (addError !== '') setAddError('')
+  }, [optionSignature])
+  useEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    pendingFocusRef.current = null
+    let target = null
+    if (pending.action === 'add') {
+      target = document.querySelector('input[aria-label="新工作区路径"]')
+    } else {
+      const buttons = document.querySelectorAll(`button[data-workspace-action="${pending.action}"]`)
+      for (const button of buttons) {
+        if (button.getAttribute('data-workspace-key') === pending.id) {
+          target = button
+          break
+        }
+      }
+    }
+    if (target && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }) } catch { target.focus() }
+    }
+  }, [options, renameKey])
+  const submitAdd = () => {
+    const error = onAdd(addDraft)
+    if (error) {
+      setAddError(error)
+      return
+    }
+    setAddDraft('')
+    setAddError('')
+  }
+  const startRename = (option) => {
+    pendingFocusRef.current = null
+    setRenameKey(option.id)
+    setRenameDraft(option.customName || option.autoLabel || option.text)
+  }
+  const resetRename = () => {
+    setRenameKey('')
+    setRenameDraft('')
+  }
+  const cancelRename = (option) => {
+    pendingFocusRef.current = option ? { id: option.id, action: 'rename' } : null
+    resetRename()
+  }
+  const commitRename = (option) => {
+    pendingFocusRef.current = { id: option.id, action: 'rename' }
+    onRename(option.id, renameDraft)
+    resetRename()
+  }
+  const removeOption = (option) => {
+    const index = options.findIndex((item) => item.id === option.id)
+    const neighbor = index >= 0 ? (options[index + 1] || options[index - 1] || null) : null
+    pendingFocusRef.current = neighbor ? { id: neighbor.id, action: 'rename' } : { action: 'add' }
+    if (renameKey === option.id) resetRename()
+    onRemove(option)
+  }
+  return h(P.Modal, {
+    open,
+    onClose,
+    title: '管理工作区',
+    description: '添加、重命名或移除工作区；移除只影响当前浏览器的列表，不删除对话或文件。',
+    closeLabel: '关闭',
+    className: 'cdx-workspace-manager-dialog',
+    contentClassName: 'cdx-workspace-manager-content',
+    footer: [
+      h(P.Button, { key: 'done', variant: 'primary', size: 'md', onClick: onClose }, '完成'),
+    ],
+  }, h('div', { className: 'cdx-workspace-manager' },
+    h('div', { className: 'cdx-wm-add' },
+      h(P.Input, {
+        className: 'cdx-wm-add-input',
+        icon: h(P.IconFolderOpenRegular, { size: 16 }),
+        value: addDraft,
+        placeholder: '工作区目录的绝对路径',
+        'aria-label': '新工作区路径',
+        'aria-invalid': Boolean(addError),
+        'aria-describedby': addError ? 'cdx-wm-add-error' : 'cdx-wm-add-hint',
+        'data-modal-autofocus': true,
+        onChange: (event) => {
+          setAddDraft(event.target.value)
+          if (addError !== '') setAddError('')
+        },
+        onKeyDown: (event) => {
+          if (event.key !== 'Enter') return
+          if (event.keyCode === 229 || (event.nativeEvent && event.nativeEvent.isComposing)) return
+          event.preventDefault()
+          submitAdd()
+        },
+      }),
+      h(P.Button, {
+        variant: 'primary', size: 'md', className: 'cdx-wm-add-btn',
+        icon: h(P.IconPlusOutlineRegular, { size: 15 }),
+        onClick: submitAdd,
+      }, '添加')),
+    h('div', { className: 'cdx-dialog-hint', id: 'cdx-wm-add-hint' }, '可添加尚无对话的目录；只接受绝对路径。'),
+    addError ? h('div', { className: 'cdx-dialog-error', id: 'cdx-wm-add-error', role: 'alert' }, addError) : null,
+    options.length === 0 ? h('div', { className: 'cdx-dialog-hint' }, '还没有可管理的工作区，可在上方添加。') : null,
+    h('div', { className: 'cdx-wm-list', role: 'list' },
+      options.map((option) => {
+        const renaming = renameKey === option.id
+        return h('div', { key: option.id, className: 'cdx-wm-row', role: 'listitem' },
+          h('div', { className: 'cdx-wm-main' },
+            h('div', { className: 'cdx-wm-title', title: option.description }, option.text),
+            h('div', { className: 'cdx-wm-path', title: option.description }, option.description)),
+          renaming
+            ? h('div', { className: 'cdx-wm-rename' },
+              h(P.Input, {
+                className: 'cdx-wm-rename-input',
+                ref: renameInputRef,
+                value: renameDraft,
+                maxLength: WORKSPACE_NAME_MAX_LENGTH,
+                placeholder: '留空恢复目录名',
+                'aria-label': '工作区名称',
+                onChange: (event) => setRenameDraft(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.keyCode === 229 || (event.nativeEvent && event.nativeEvent.isComposing)) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    commitRename(option)
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    cancelRename(option)
+                  }
+                },
+              }),
+              h(P.Button, { variant: 'primary', size: 'sm', className: 'cdx-wm-action', onClick: () => commitRename(option) }, '保存'),
+              h(P.Button, { variant: 'ghost', size: 'sm', className: 'cdx-wm-action', onClick: () => cancelRename(option) }, '取消'))
+            : h('div', { className: 'cdx-wm-actions' },
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-wm-action',
+                'data-workspace-action': 'rename', 'data-workspace-key': option.id,
+                'aria-label': `重命名工作区 ${option.text}`,
+                onClick: () => startRename(option),
+              }, '重命名'),
+              h(P.Button, {
+                variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-danger-btn',
+                'data-workspace-action': 'remove', 'data-workspace-key': option.id,
+                'aria-label': `移除工作区 ${option.text}`,
+                onClick: () => removeOption(option),
+              }, '移除')))
+      }))))
+}
+
 function SettingsRow({ title, description, children, stacked, className }) {
   return h('div', { className: `cdx-settings-row${stacked ? ' cdx-settings-row-stack' : ''}${className ? ' ' + className : ''}` },
     h('div', { className: 'cdx-settings-row-text' },
@@ -3601,11 +3904,19 @@ function CodexPage() {
   const [alert, setAlert] = useState('')
   const [listError, setListError] = useState('')
   const [draft, setDraft] = useState('')
+  const initialWorkspaceRegistryRef = useRef(null)
+  if (initialWorkspaceRegistryRef.current === null) initialWorkspaceRegistryRef.current = loadWorkspaceRegistry(sidebarStorageObject())
   const initialWorkspaceCwdRef = useRef(null)
-  if (initialWorkspaceCwdRef.current === null) initialWorkspaceCwdRef.current = loadStoredWorkspaceCwd(sidebarStorageObject())
+  if (initialWorkspaceCwdRef.current === null) {
+    const storedWorkspaceCwd = loadStoredWorkspaceCwd(sidebarStorageObject())
+    initialWorkspaceCwdRef.current = workspaceRegistryHides(initialWorkspaceRegistryRef.current, storedWorkspaceCwd) ? '' : storedWorkspaceCwd
+  }
   const [workspaceCwd, setWorkspaceCwd] = useState(initialWorkspaceCwdRef.current)
   const workspaceCwdRef = useRef(initialWorkspaceCwdRef.current)
   const [newCwd, setNewCwd] = useState(initialWorkspaceCwdRef.current)
+  const [workspaceRegistry, setWorkspaceRegistry] = useState(initialWorkspaceRegistryRef.current)
+  const workspaceRegistryRef = useRef(initialWorkspaceRegistryRef.current)
+  const [workspaceManagerOpen, setWorkspaceManagerOpen] = useState(false)
   const initialChatPrefsRef = useRef(null)
   if (initialChatPrefsRef.current === null) initialChatPrefsRef.current = loadChatPrefs()
   const initialChatPrefs = initialChatPrefsRef.current
@@ -4101,6 +4412,7 @@ function CodexPage() {
   }, [searchQuery, searchSort])
   useEffect(() => { saveStoredIdList(PINNED_THREADS_STORAGE_KEY, pinnedIds) }, [pinnedIds])
   useEffect(() => { saveStoredWorkspaceCwd(sidebarStorageObject(), workspaceCwd) }, [workspaceCwd])
+  useEffect(() => { saveWorkspaceRegistry(sidebarStorageObject(), workspaceRegistry) }, [workspaceRegistry])
   useEffect(() => {
     const id = pinFocusRequestRef.current
     if (!id) return
@@ -4120,11 +4432,24 @@ function CodexPage() {
       if (event.key === HIDDEN_TOOL_ACTIVITY_STORAGE_KEY || event.key === null) setHiddenToolActivityIds(loadStoredIdList(HIDDEN_TOOL_ACTIVITY_STORAGE_KEY))
       if (event.key === CHAT_PREFS_STORAGE_KEY || event.key === null) chatPrefsRef.current = loadChatPrefs()
       if (event.key === WORKSPACE_STORAGE_KEY || event.key === null) {
-        const next = loadStoredWorkspaceCwd(sidebarStorageObject())
+        const rawNext = loadStoredWorkspaceCwd(sidebarStorageObject())
+        const next = workspaceRegistryHides(workspaceRegistryRef.current, rawNext) ? '' : rawNext
         if (next !== workspaceCwdRef.current) {
           workspaceCwdRef.current = next
           setWorkspaceCwd(next)
           const fallback = next !== '' ? next : ((statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || '')
+          newCwdRef.current = fallback
+          setNewCwd(fallback)
+        }
+      }
+      if (event.key === WORKSPACE_REGISTRY_STORAGE_KEY || event.key === null) {
+        const nextRegistry = loadWorkspaceRegistry(sidebarStorageObject())
+        workspaceRegistryRef.current = nextRegistry
+        setWorkspaceRegistry(nextRegistry)
+        if (workspaceRegistryHides(nextRegistry, workspaceCwdRef.current)) {
+          workspaceCwdRef.current = ''
+          setWorkspaceCwd('')
+          const fallback = (statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || ''
           newCwdRef.current = fallback
           setNewCwd(fallback)
         }
@@ -5056,6 +5381,7 @@ function CodexPage() {
     const next = typeof nextCwd === 'string' ? nextCwd.trim() : ''
     const nextKey = workspacePathKey(next)
     if (!isUsableWorkspaceCwd(next) || nextKey === '') return false
+    if (workspaceRegistryHides(workspaceRegistryRef.current, next)) return false
     if (previousCwd !== null && workspacePathKey(previousCwd) !== workspacePathKey(current)) return false
     if (nextKey === workspacePathKey(current)) return false
     workspaceCwdRef.current = next
@@ -6073,7 +6399,8 @@ function CodexPage() {
       activeThread && activeThread.cwd,
       ...serverSearchResults.map((thread) => thread && thread.cwd),
     ],
-  }), [status, threads, workspaceCwd, activeThread, serverSearchResults])
+    registry: workspaceRegistry,
+  }), [status, threads, workspaceCwd, activeThread, serverSearchResults, workspaceRegistry])
   const selectedWorkspaceOption = workspaceOptions.find((option) => option.id === selectedWorkspaceKey) || null
   const selectedWorkspaceLabel = selectedWorkspaceKey === ''
     ? '全部工作区'
@@ -6089,7 +6416,40 @@ function CodexPage() {
     ...workspaceOptions.map((option) => ({ ...option, icon: h(P.IconFolderCloseRegular, { size: 15 }) })),
   ], [workspaceOptions])
   const workspacePickerValue = workspaceMenuValue(selectedWorkspaceKey)
+  const applyWorkspaceRegistry = (next) => {
+    workspaceRegistryRef.current = next
+    setWorkspaceRegistry(next)
+  }
+  const openWorkspaceManager = () => { setWorkspaceManagerOpen(true) }
+  const closeWorkspaceManager = () => { setWorkspaceManagerOpen(false) }
+  const addManagedWorkspace = (draft) => {
+    const raw = typeof draft === 'string' ? draft.trim() : ''
+    if (!isUsableWorkspaceCwd(raw)) {
+      return raw === '' ? '请输入工作区目录的绝对路径。' : '请输入绝对路径（例如 C:\\project 或 /home/me/project）。'
+    }
+    const id = workspacePathKey(raw)
+    if (workspaceOptions.some((option) => option.id === id)) return '该工作区已在列表中。'
+    applyWorkspaceRegistry(workspaceRegistryAdd(workspaceRegistryRef.current, raw))
+    return ''
+  }
+  const renameManagedWorkspace = (id, name) => {
+    applyWorkspaceRegistry(workspaceRegistryRename(workspaceRegistryRef.current, id, name))
+  }
+  const removeManagedWorkspace = (option) => {
+    applyWorkspaceRegistry(workspaceRegistryRemove(workspaceRegistryRef.current, option.id))
+    if (selectedWorkspaceKey === option.id) {
+      workspaceCwdRef.current = ''
+      setWorkspaceCwd('')
+      const fallback = (statusRef.current && statusRef.current.config && statusRef.current.config.defaultCwd) || ''
+      newCwdRef.current = fallback
+      setNewCwd(fallback)
+    }
+  }
   const handleWorkspaceChange = (id) => {
+    if (id === WORKSPACE_MANAGE_OPTION_ID) {
+      openWorkspaceManager()
+      return
+    }
     if (id === WORKSPACE_ALL_OPTION_ID) {
       workspaceCwdRef.current = ''
       setWorkspaceCwd('')
@@ -6468,6 +6828,11 @@ function CodexPage() {
             align: 'start',
             triggerClassName: 'cdx-workspace-picker',
             listClassName: 'cdx-workspace-menu',
+            footer: [{
+              id: WORKSPACE_MANAGE_OPTION_ID,
+              label: '管理工作区…',
+              icon: h(P.IconSlidersTwoOutlineRegular, { size: 16 }),
+            }],
           })),
         h(P.Button, {
           variant: 'outline', size: 'md', className: 'cdx-new-btn',
@@ -6939,6 +7304,14 @@ function CodexPage() {
           onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
         })),
     ])) : null,
+    workspaceManagerOpen ? h(WorkspaceManagerDialog, {
+      open: true,
+      options: workspaceOptions,
+      onAdd: addManagedWorkspace,
+      onRename: renameManagedWorkspace,
+      onRemove: removeManagedWorkspace,
+      onClose: closeWorkspaceManager,
+    }) : null,
     cwdOpen ? h(CwdDialog, {
       initial: cwdInitial,
       busy: cwdSaving,

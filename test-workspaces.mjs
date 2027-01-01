@@ -10,11 +10,22 @@ const end = source.indexOf('function makeClientMessageId(', start)
 assert.ok(start >= 0 && end > start, 'workspace helper block must exist in client source')
 const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   WORKSPACE_STORAGE_KEY,
+  WORKSPACE_REGISTRY_STORAGE_KEY,
   WORKSPACE_ALL_OPTION_ID,
+  WORKSPACE_MANAGE_OPTION_ID,
+  WORKSPACE_NAME_MAX_LENGTH,
   workspacePathKey,
   workspaceLabel,
   isUsableWorkspaceCwd,
   workspaceSuffix,
+  emptyWorkspaceRegistry,
+  normalizeWorkspaceRegistry,
+  loadWorkspaceRegistry,
+  saveWorkspaceRegistry,
+  workspaceRegistryAdd,
+  workspaceRegistryRename,
+  workspaceRegistryRemove,
+  workspaceRegistryHides,
   buildWorkspaceOptions,
   workspaceMatchesThread,
   workspaceMenuValue,
@@ -198,4 +209,178 @@ test('saveStoredWorkspaceCwd: trims and stores only usable absolute paths; ignor
   for (const broken of [null, undefined, {}, { setItem: 42 }, { setItem() { throw new Error('write denied') } }]) {
     assert.doesNotThrow(() => api.saveStoredWorkspaceCwd(broken, 'D:\\workspace\\a'))
   }
+})
+
+test('loadWorkspaceRegistry/saveWorkspaceRegistry: validates shape/version, sanitizes fields and tolerates broken storage', () => {
+  assert.equal(api.WORKSPACE_REGISTRY_STORAGE_KEY, 'dsh-codex-workspaces-v1')
+  assert.equal(api.WORKSPACE_MANAGE_OPTION_ID, '__manage_workspaces__')
+  assert.equal(api.WORKSPACE_NAME_MAX_LENGTH, 80)
+  const storageWith = (value) => ({ getItem: (key) => (key === api.WORKSPACE_REGISTRY_STORAGE_KEY ? value : null) })
+  const empty = { custom: [], names: [], hidden: [] }
+  for (const raw of [null, undefined, '', '   ', 'not json', '[]', '{}', JSON.stringify({ version: 2, custom: ['D:\\work\\a'] }), JSON.stringify({ version: 1, custom: 'bad' })]) {
+    assert.deepEqual(plain(api.loadWorkspaceRegistry(storageWith(raw))), empty, String(raw))
+  }
+  const loaded = plain(api.loadWorkspaceRegistry(storageWith(JSON.stringify({
+    version: 1,
+    custom: [' D:\\work\\a ', 'D:/work/a/', 'relative', 'D:relative', 42, ' ', '/home/me/b', 'C:\\'],
+    names: [
+      { id: 'D:\\work\\a\\', name: '  我的项目  ' },
+      { id: 'D:/work/a', name: 'second' },
+      { id: '', name: 'x' },
+      { id: '/home/me/b', name: '   ' },
+      { id: '/home/me/b', name: 'b'.repeat(100) },
+      null,
+      'bad',
+    ],
+    hidden: ['D:\\work\\a\\', 'D:/work/a', '', 42, '/home/me/b'],
+  }))))
+  assert.deepEqual(loaded, {
+    custom: ['D:\\work\\a', '/home/me/b', 'C:\\'],
+    names: [
+      { id: 'D:/work/a', name: '我的项目' },
+      { id: '/home/me/b', name: 'b'.repeat(80) },
+    ],
+    hidden: ['D:/work/a', '/home/me/b'],
+  })
+  const values = new Map()
+  const storage = { setItem(key, value) { values.set(key, value) } }
+  api.saveWorkspaceRegistry(storage, loaded)
+  const saved = JSON.parse(values.get(api.WORKSPACE_REGISTRY_STORAGE_KEY))
+  assert.equal(saved.version, 1)
+  assert.deepEqual(plain(api.loadWorkspaceRegistry({ getItem: (key) => values.get(key) ?? null })), loaded)
+  for (const broken of [null, undefined, {}, { getItem: 42 }, { getItem() { throw new Error('read denied') } }]) {
+    assert.deepEqual(plain(api.loadWorkspaceRegistry(broken)), empty)
+  }
+  for (const broken of [null, undefined, {}, { setItem: 42 }, { setItem() { throw new Error('write denied') } }]) {
+    assert.doesNotThrow(() => api.saveWorkspaceRegistry(broken, loaded))
+  }
+})
+
+test('workspace registry operations: add unhides and dedupes, rename caps/clears, remove hides', () => {
+  let registry = plain(api.emptyWorkspaceRegistry())
+  assert.deepEqual(plain(api.workspaceRegistryAdd(registry, 'relative/path')), plain(api.emptyWorkspaceRegistry()))
+  assert.deepEqual(plain(api.workspaceRegistryAdd(registry, 'D:relative')), plain(api.emptyWorkspaceRegistry()))
+  registry = api.workspaceRegistryAdd(registry, ' D:\\work\\custom ')
+  assert.deepEqual(plain(registry), { custom: ['D:\\work\\custom'], names: [], hidden: [] })
+  registry = api.workspaceRegistryAdd(registry, 'D:/work/custom/')
+  assert.deepEqual(plain(registry.custom), ['D:\\work\\custom'])
+  registry = api.workspaceRegistryRename(registry, 'D:\\work\\custom', '  自定义  ')
+  assert.deepEqual(plain(registry.names), [{ id: 'D:/work/custom', name: '自定义' }])
+  registry = api.workspaceRegistryRename(registry, 'D:/work/custom', '  ' + 'x'.repeat(100))
+  assert.equal(registry.names.length, 1)
+  assert.equal(registry.names[0].name.length, 80)
+  registry = api.workspaceRegistryRemove(registry, 'D:\\work\\custom')
+  assert.deepEqual(plain(registry), { custom: [], names: [], hidden: ['D:/work/custom'] })
+  assert.equal(api.workspaceRegistryHides(registry, 'D:\\work\\custom\\'), true)
+  assert.equal(api.workspaceRegistryHides(registry, 'D:/work/other'), false)
+  assert.equal(api.workspaceRegistryHides(registry, ''), false)
+  assert.deepEqual(plain(api.workspaceRegistryRemove(registry, '')), plain(registry))
+  registry = api.workspaceRegistryAdd(registry, 'D:/work/custom')
+  assert.deepEqual(plain(registry), { custom: ['D:/work/custom'], names: [], hidden: [] })
+  assert.equal(api.workspaceRegistryHides(registry, 'D:/work/custom'), false)
+  registry = api.workspaceRegistryRename(registry, 'D:/work/custom', '')
+  assert.deepEqual(plain(registry.names), [])
+  registry = api.workspaceRegistryRename(registry, 'D:/work/custom', 'Grace')
+  registry = api.workspaceRegistryRename(registry, 'D:/work/custom', '   ')
+  assert.deepEqual(plain(registry.names), [])
+})
+
+test('buildWorkspaceOptions: registry custom entries come first, names override labels, hidden removes derived and custom entries', () => {
+  const options = plain(api.buildWorkspaceOptions({
+    defaultCwd: 'D:/work/default',
+    threads: [
+      { cwd: 'D:/work/default' },
+      { cwd: 'D:/work/t2' },
+      { cwd: 'D:/work/hidden' },
+      { cwd: 'D:/work/app' },
+      { cwd: 'D:/work/extra' },
+    ],
+    extraCwds: ['D:/work/hidden', 'D:/work/extra'],
+    registry: {
+      version: 1,
+      custom: ['D:\\work\\custom', 'D:\\work\\empty'],
+      names: [
+        { id: 'D:/work/t2', name: '重命名项目' },
+        { id: 'D:/work/custom', name: '自定义' },
+      ],
+      hidden: ['D:/work/hidden'],
+    },
+  }))
+  assert.deepEqual(options.map((option) => option.id), [
+    'D:/work/custom',
+    'D:/work/empty',
+    'D:/work/default',
+    'D:/work/t2',
+    'D:/work/app',
+    'D:/work/extra',
+  ])
+  assert.deepEqual(options.map((option) => option.text), ['自定义', 'empty', 'default', '重命名项目', 'app', 'extra'])
+  assert.equal(options[0].cwd, 'D:\\work\\custom')
+  assert.equal(options[0].customName, '自定义')
+  assert.equal(options[0].autoLabel, 'custom')
+  assert.equal(options[1].customName, '')
+  assert.equal(options[1].autoLabel, 'empty')
+  assert.equal(options[3].customName, '重命名项目')
+  assert.equal(options[3].autoLabel, 't2')
+  assert.equal(options.some((option) => option.id === 'D:/work/hidden'), false)
+  const hiddenAll = plain(api.buildWorkspaceOptions({
+    defaultCwd: 'D:/work/default',
+    threads: [{ cwd: 'D:/work/default' }],
+    extraCwds: ['D:/work/hidden'],
+    registry: { custom: ['D:/work/default'], hidden: ['D:/work/default', 'D:/work/hidden'] },
+  }))
+  assert.deepEqual(hiddenAll, [])
+})
+
+test('workspace names: truncation is trimmed/idempotent, operations preserve other fields, duplicate display names still get suffixes', () => {
+  const normalized = plain(api.normalizeWorkspaceRegistry({
+    custom: [],
+    names: [
+      { id: '/p', name: 'a'.repeat(79) + ' b' },
+      { id: '/q', name: '😀'.repeat(81) },
+      { id: '/r', name: '   ' },
+    ],
+    hidden: ['/p', '/p'],
+  }))
+  assert.deepEqual(normalized.names, [
+    { id: '/p', name: 'a'.repeat(79) },
+    { id: '/q', name: '😀'.repeat(80) },
+  ])
+  assert.equal(Array.from(normalized.names[1].name).length, 80)
+  assert.equal(normalized.hidden.length, 1)
+  const values = new Map()
+  const storage = { setItem(key, value) { values.set(key, value) } }
+  api.saveWorkspaceRegistry(storage, normalized)
+  const first = values.get(api.WORKSPACE_REGISTRY_STORAGE_KEY)
+  const loaded = api.loadWorkspaceRegistry({ getItem: (key) => values.get(key) ?? null })
+  api.saveWorkspaceRegistry(storage, loaded)
+  assert.equal(values.get(api.WORKSPACE_REGISTRY_STORAGE_KEY), first)
+
+  const withNameAndHidden = { custom: [], names: [{ id: '/p', name: 'P' }], hidden: ['/p'] }
+  assert.deepEqual(plain(api.workspaceRegistryAdd(withNameAndHidden, '/p')), {
+    custom: ['/p'],
+    names: [{ id: '/p', name: 'P' }],
+    hidden: [],
+  })
+  assert.deepEqual(plain(api.workspaceRegistryRename({ custom: ['/a'], names: [], hidden: ['/b'] }, '/b', 'B')), {
+    custom: ['/a'],
+    names: [{ id: '/b', name: 'B' }],
+    hidden: ['/b'],
+  })
+  assert.deepEqual(plain(api.workspaceRegistryRename({ custom: ['/a'], names: [{ id: '/b', name: 'B' }], hidden: ['/b'] }, '/b', ' ')), {
+    custom: ['/a'],
+    names: [],
+    hidden: ['/b'],
+  })
+
+  const options = plain(api.buildWorkspaceOptions({
+    threads: [{ cwd: 'D:/work/a/app' }, { cwd: 'D:/work/b/app' }],
+    registry: {
+      custom: [],
+      names: [{ id: 'D:/work/a/app', name: '同名' }, { id: 'D:/work/b/app', name: '同名' }],
+      hidden: [],
+    },
+  }))
+  assert.deepEqual(options.map((option) => option.text), ['同名 (a/app)', '同名 (b/app)'])
+  assert.deepEqual(options.map((option) => option.customName), ['同名', '同名'])
 })
