@@ -1,0 +1,179 @@
+// Client bundle forbids import/export, so test its attachment helpers from source text.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import vm from 'node:vm'
+import { MAX_UPLOAD_BYTES, isImageUpload, sanitizeUploadName, saveUpload } from './lib/uploads.js'
+
+const source = readFileSync(new URL('./src/client/index.js', import.meta.url), 'utf8')
+const start = source.indexOf('function joinTextParts(')
+const end = source.indexOf('function promptTextOfItem(', start)
+assert.ok(start >= 0 && end > start, 'attachment helper block must exist in client source')
+const snippet = source.slice(start, end) + `
+globalThis.__attachmentApi = {
+  ATTACHED_IMAGE_ONLY_PROMPT, MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES,
+  formatAttachmentSize, isImageAttachmentFile, localImagePaths, userMessagePresentation,
+  buildAttachmentInput, normalizeUploadedAttachment, steerContentKey, mergeAttachments,
+}
+`
+const context = {
+  asRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
+  },
+}
+vm.runInNewContext(snippet, context, { filename: 'client-attachment-helpers.js' })
+const api = context.__attachmentApi
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+test('host sanitizeUploadName: keeps a safe basename and removes traversal, reserved or trailing characters', () => {
+  assert.equal(sanitizeUploadName('photo.png'), 'photo.png')
+  assert.equal(sanitizeUploadName('C:\\fakepath\\photo.PNG'), 'photo.PNG')
+  assert.equal(sanitizeUploadName('../../evil name?.png'), 'evil name_.png')
+  assert.equal(sanitizeUploadName('a<b>c:d"e|f?g*.txt'), 'a_b_c_d_e_f_g_.txt')
+  assert.equal(sanitizeUploadName('name...  '), 'name')
+  assert.equal(sanitizeUploadName('a\u0001b\u007f.png'), 'ab.png')
+  assert.equal(sanitizeUploadName(''), 'upload')
+  assert.equal(sanitizeUploadName('.'), 'upload')
+  assert.equal(sanitizeUploadName('..'), 'upload')
+  assert.equal(sanitizeUploadName(null), 'upload')
+  const long = sanitizeUploadName(`${'x'.repeat(200)}.png`)
+  assert.ok(long.length <= 120)
+  assert.ok(long.endsWith('.png'))
+  const emoji = sanitizeUploadName(`${'😀'.repeat(200)}.png`)
+  assert.equal(Array.from(emoji).length, 120)
+  assert.ok(emoji.endsWith('.png'))
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emoji), false)
+})
+
+test('host isImageUpload: accepts image MIME types and known extensions, ignores unrelated files', () => {
+  assert.equal(isImageUpload('a.txt', 'image/png'), true)
+  assert.equal(isImageUpload('PHOTO.JPG', 'application/octet-stream'), true)
+  assert.equal(isImageUpload('note.txt', 'text/plain'), false)
+  assert.equal(isImageUpload('note.txt'), false)
+  assert.equal(isImageUpload('archive.tar.gz', undefined), false)
+  assert.equal(MAX_UPLOAD_BYTES, 10 * 1024 * 1024)
+})
+
+test('host saveUpload: writes unique files in the target directory and returns absolute metadata', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'dsh-codex-upload-test-'))
+  try {
+    const nested = join(temp, 'uploads')
+    const data = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    const first = await saveUpload(nested, 'C:\\tmp\\图 1?.png', data, 'image/png')
+    assert.equal(first.name, '图 1_.png')
+    assert.equal(first.size, 4)
+    assert.equal(first.image, true)
+    assert.equal(isAbsolute(first.path), true)
+    assert.equal(resolve(first.path).startsWith(resolve(nested) + sep), true)
+    assert.match(basename(first.path), /^[0-9a-f]{12}-图 1_\.png$/)
+    assert.deepEqual([...readFileSync(first.path)], [...data])
+    const second = await saveUpload(nested, 'C:\\tmp\\图 1?.png', data, 'image/png')
+    assert.notEqual(second.path, first.path)
+    assert.equal(readdirSync(nested).length, 2)
+    const note = await saveUpload(nested, 'note.txt', Buffer.from('hello'), 'text/plain')
+    assert.equal(note.image, false)
+    assert.equal(note.size, 5)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('client formatAttachmentSize: formats bytes, KiB and MiB, ignores invalid values', () => {
+  assert.equal(api.MAX_ATTACHMENT_COUNT, 12)
+  assert.equal(api.MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024)
+  assert.equal(api.formatAttachmentSize(0), '0 B')
+  assert.equal(api.formatAttachmentSize(1023), '1023 B')
+  assert.equal(api.formatAttachmentSize(1024), '1.0 KiB')
+  assert.equal(api.formatAttachmentSize(1536), '1.5 KiB')
+  assert.equal(api.formatAttachmentSize(10 * 1024 * 1024), '10.0 MiB')
+  assert.equal(api.formatAttachmentSize(-1), '')
+  assert.equal(api.formatAttachmentSize('bad'), '')
+})
+
+test('client isImageAttachmentFile: uses image MIME or an image extension', () => {
+  assert.equal(api.isImageAttachmentFile('a.jpg', ''), true)
+  assert.equal(api.isImageAttachmentFile('PHOTO.PNG', 'application/octet-stream'), true)
+  assert.equal(api.isImageAttachmentFile('paste', 'image/webp'), true)
+  assert.equal(api.isImageAttachmentFile('note.txt', 'text/plain'), false)
+  assert.equal(api.isImageAttachmentFile('noext', ''), false)
+  assert.equal(api.isImageAttachmentFile('', ''), false)
+})
+
+test('client userMessagePresentation: shows local images separately and hides the synthetic image-only prompt', () => {
+  const content = [
+    { type: 'text', text: '看看这张图' },
+    { type: 'localImage', path: 'C:\\tmp\\a.png' },
+    { type: 'localImage', path: 'C:\\tmp\\a.png' },
+    { type: 'image', url: 'https://example.invalid/x.png' },
+    { type: 'text', text: '第二行' },
+  ]
+  assert.deepEqual(plain(api.userMessagePresentation(content)), {
+    text: '看看这张图\n第二行',
+    images: ['C:\\tmp\\a.png'],
+  })
+  assert.deepEqual(plain(api.userMessagePresentation([
+    { type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT },
+    { type: 'localImage', path: '/tmp/x.png' },
+  ])), { text: '', images: ['/tmp/x.png'] })
+  assert.deepEqual(plain(api.userMessagePresentation([{ type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT }])), {
+    text: api.ATTACHED_IMAGE_ONLY_PROMPT,
+    images: [],
+  })
+  assert.deepEqual(plain(api.userMessagePresentation('纯文本')), { text: '纯文本', images: [] })
+  assert.deepEqual(plain(api.localImagePaths([{ type: 'localImage', path: '   ' }, { type: 'localImage', path: ' /a.png ' }])), ['/a.png'])
+})
+
+test('client buildAttachmentInput: builds text and localImage items, including image-only prompts', () => {
+  const att = (path) => ({ path })
+  assert.deepEqual(plain(api.buildAttachmentInput(' 你好 ', [])), [{ type: 'text', text: '你好' }])
+  assert.deepEqual(plain(api.buildAttachmentInput(' 看看 ', [att(' /a.png '), att('/b.png'), att('/a.png'), att('')])), [
+    { type: 'text', text: '看看' },
+    { type: 'localImage', path: '/a.png' },
+    { type: 'localImage', path: '/b.png' },
+  ])
+  assert.deepEqual(plain(api.buildAttachmentInput('   ', [att('/only.png')])), [
+    { type: 'text', text: api.ATTACHED_IMAGE_ONLY_PROMPT },
+    { type: 'localImage', path: '/only.png' },
+  ])
+  assert.deepEqual(plain(api.buildAttachmentInput('', [])), [])
+})
+
+test('client normalizeUploadedAttachment: requires image metadata with a non-empty path and fills defaults', () => {
+  assert.deepEqual(plain(api.normalizeUploadedAttachment({
+    name: ' 图.png ', path: ' C:\\tmp\\stored-图.png ', size: 42, image: true,
+  })), { name: '图.png', path: 'C:\\tmp\\stored-图.png', size: 42, image: true })
+  assert.deepEqual(plain(api.normalizeUploadedAttachment({
+    name: '', path: '/tmp/a.png', size: 'bad', image: true,
+  })), { name: 'a.png', path: '/tmp/a.png', size: 0, image: true })
+  assert.equal(api.normalizeUploadedAttachment({ path: '/tmp/a.txt', image: false }), null)
+  assert.equal(api.normalizeUploadedAttachment({ path: '  ', image: true }), null)
+  assert.equal(api.normalizeUploadedAttachment(null), null)
+})
+
+test('client mergeAttachments: dedupes by path while preserving current then incoming order', () => {
+  const first = { path: '/a.png', name: 'a' }
+  const second = { path: '/b.png', name: 'b' }
+  const updated = { path: '/a.png', name: 'a-new' }
+  assert.deepEqual(plain(api.mergeAttachments([first], [updated, second, null, { path: '' }])), [first, second])
+  assert.deepEqual(plain(api.mergeAttachments(null, [first])), [first])
+  assert.deepEqual(plain(api.mergeAttachments([first], null)), [first])
+})
+
+test('client steerContentKey: compares text and localImage inputs while ignoring unrelated fields', () => {
+  const key = api.steerContentKey([
+    { type: 'text', text: '看看', extra: 1 },
+    { type: 'localImage', path: '/a.png', id: 'ignored' },
+  ])
+  assert.equal(key, api.steerContentKey([
+    { type: 'text', text: '看看' },
+    { type: 'localImage', path: '/a.png' },
+  ]))
+  assert.notEqual(key, api.steerContentKey([
+    { type: 'text', text: '看看' },
+    { type: 'localImage', path: '/b.png' },
+  ]))
+  assert.notEqual(api.steerContentKey([{ type: 'text', text: '看看' }]), key)
+  assert.equal(api.steerContentKey(undefined), '[]')
+})

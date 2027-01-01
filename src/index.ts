@@ -9,6 +9,7 @@
  */
 
 import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -22,6 +23,7 @@ import {
   newAuditId,
 } from './interrupt-audit.js'
 import { registerCodexTools } from './tools.js'
+import { MAX_UPLOAD_BYTES, saveUpload } from './uploads.js'
 
 export const name = 'dsh-codex'
 export const inject = ['webServer']
@@ -33,12 +35,15 @@ export interface Config {
   codexBin: Volatile<string | undefined>
   /** 页面新建对话的默认工作目录；空 = 当前用户主目录。 */
   defaultCwd: Volatile<string | undefined>
+  /** 图片附件保存目录；空 = DSH 数据目录（DSH_HOME 或 ~/.dsh）下的 codex-uploads。 */
+  uploadDir: Volatile<string | undefined>
 }
 
 export const Config = z.object({
   appServerUrl: z.string().default('ws://127.0.0.1:21015').description('独立 Codex app-server 的 WebSocket 地址').volatile(),
   codexBin: z.string().default('codex').description('codex CLI 可执行文件名或绝对路径').volatile(),
   defaultCwd: z.string().default('').description('新建 Codex 对话的默认工作目录；空=用户主目录').volatile(),
+  uploadDir: z.string().default('').description('图片附件保存目录；空=DSH 数据目录下的 codex-uploads').volatile(),
 })
 
 const BASE = '/api/plugin-codex'
@@ -95,6 +100,30 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
   })
 }
 
+function readBinaryBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolveBody, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let failed = false
+    req.on('data', (chunk: Buffer | string) => {
+      if (failed) return
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      size += buffer.length
+      if (size > limit) {
+        failed = true
+        const error = new Error('上传内容过大') as Error & { code?: string }
+        error.code = 'UPLOAD_TOO_LARGE'
+        reject(error)
+        req.resume()
+        return
+      }
+      chunks.push(buffer)
+    })
+    req.on('end', () => { if (!failed) resolveBody(Buffer.concat(chunks)) })
+    req.on('error', (error) => { if (!failed) reject(error) })
+  })
+}
+
 function volValue(ref: unknown): unknown {
   if (ref !== null && typeof ref === 'object' && typeof (ref as { get?: unknown }).get === 'function') {
     try { return (ref as { get(): unknown }).get() } catch { return undefined }
@@ -119,6 +148,14 @@ export function apply(ctx: Context, config: Config): void {
     const value = volValue(config.defaultCwd)
     const text = typeof value === 'string' ? value.trim() : ''
     return text === '' ? homedir() : text
+  }
+  const uploadDir = (): string => {
+    const value = volValue(config.uploadDir)
+    const text = typeof value === 'string' ? value.trim() : ''
+    if (text !== '') return resolve(text)
+    const envHome = (process.env.DSH_HOME || '').trim()
+    const home = envHome === '' ? join(homedir(), '.dsh') : resolve(envHome)
+    return join(home, 'codex-uploads')
   }
 
   const bridge = new CodexBridge(appServerUrl, log)
@@ -266,6 +303,41 @@ export function apply(ctx: Context, config: Config): void {
     sendJson(res, 200, { ok: true })
   }
 
+  const uploadsHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== 'POST') {
+      res.setHeader('allow', 'POST')
+      sendJson(res, 405, { ok: false, error: '只支持 POST' })
+      return
+    }
+    const url = new URL(req.url || '/', 'http://localhost')
+    const name = url.searchParams.get('name') || ''
+    if (name.trim() === '') {
+      sendJson(res, 400, { ok: false, error: '缺少文件名' })
+      return
+    }
+    const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : ''
+    let data: Buffer
+    try {
+      data = await readBinaryBody(req, MAX_UPLOAD_BYTES)
+    } catch (error) {
+      const code = (error as { code?: unknown }).code
+      if (code === 'UPLOAD_TOO_LARGE') sendJson(res, 413, { ok: false, error: '图片附件不能超过 10 MiB' })
+      else sendJson(res, 400, { ok: false, error: errorText(error) })
+      return
+    }
+    if (data.length === 0) {
+      sendJson(res, 400, { ok: false, error: '文件内容为空' })
+      return
+    }
+    try {
+      const file = await saveUpload(uploadDir(), name, data, contentType)
+      sendJson(res, 200, { ok: true, file })
+    } catch (error) {
+      log('error', `保存附件失败：${errorText(error)}`)
+      sendJson(res, 500, { ok: false, error: '保存附件失败' })
+    }
+  }
+
   const wrap = (handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) => {
     return (req: IncomingMessage, res: ServerResponse): void => {
       Promise.resolve(handler(req, res)).catch((error: unknown) => {
@@ -280,6 +352,7 @@ export function apply(ctx: Context, config: Config): void {
   routeDisposers.push(ctx.webServer.register({ kind: 'exact', path: `${BASE}/events`, handler: wrap(eventsHandler) }))
   routeDisposers.push(ctx.webServer.register({ kind: 'exact', path: `${BASE}/rpc`, handler: wrap(rpcHandler) }))
   routeDisposers.push(ctx.webServer.register({ kind: 'exact', path: `${BASE}/respond`, handler: wrap(respondHandler) }))
+  routeDisposers.push(ctx.webServer.register({ kind: 'exact', path: `${BASE}/uploads`, handler: wrap(uploadsHandler) }))
 
   // ---- Agent tools -------------------------------------------------------
 

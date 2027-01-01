@@ -174,6 +174,9 @@ const CSS = `
 .cdx-msg-user-stack { display:flex; flex-direction:column; align-items:flex-end; gap:2px; max-width:72%; min-width:0; }
 .cdx-msg-user-stack .cdx-bubble { max-width:100%; }
 .cdx-msg-pending { opacity:.72; }
+.cdx-msg-images { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; max-width:100%; min-width:0; }
+.cdx-msg-image-link { display:flex; max-width:100%; border-radius:12px; outline-offset:2px; }
+.cdx-msg-image { display:block; width:auto; height:auto; max-width:min(240px,100%); max-height:260px; object-fit:contain; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-2,#f5f6f7); }
 .cdx-bubble { max-width:72%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .cdx-msg-assistant { margin-top:16px; min-width:0; font-size:var(--dsh-content-font-size,14px); line-height:24px; color:var(--dsw-alias-label-primary,#0f1115); overflow-wrap:anywhere; }
 .cdx-msg-meta { display:flex; align-items:center; gap:8px; margin-bottom:2px; min-width:0; }
@@ -297,6 +300,14 @@ const CSS = `
 .cdx-composer { display:flex; flex-direction:column; min-height:98px; padding:8px 0 0; border-radius:28px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 0 0 0.5px rgba(0,0,0,.1),0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03); min-width:0; }
 .cdx-textarea { width:100%; min-height:36px; max-height:200px; margin:0; padding:4px 20px 0; border:none; outline:none; resize:none; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); font-size:var(--dsh-content-font-size,14px); line-height:24px; overflow-y:auto; }
 .cdx-textarea::placeholder { color:var(--dsw-alias-label-tertiary,#81858c); }
+.cdx-attachments { display:flex; flex-wrap:wrap; gap:6px; padding:2px 18px 6px; min-width:0; }
+.cdx-attachment { display:inline-flex; align-items:center; gap:8px; min-width:0; max-width:100%; padding:4px 4px 4px 6px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); background:var(--dsw-alias-bg-layer-2,#f5f6f7); color:var(--dsw-alias-label-primary,#0f1115); font-size:12px; line-height:18px; }
+.cdx-attachment-thumb { flex:none; width:28px; height:28px; border-radius:8px; object-fit:cover; background:var(--dsw-alias-bg-layer-1,#fff); }
+.cdx-attachment-name { min-width:0; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cdx-attachment-size { flex:none; color:var(--dsw-alias-label-tertiary,#81858c); font-size:11px; }
+.cdx-attachment-remove.cdx-attachment-remove { flex:none; width:24px; height:24px; min-width:24px; padding:0; border-radius:8px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-attach-btn.cdx-attach-btn { flex:none; height:28px; min-height:28px; padding:0 8px; font-size:12px; border-radius:10px; gap:4px; color:var(--dsw-alias-label-secondary,#61666b); }
+.cdx-file-input { display:none; }
 .cdx-composer-bar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; padding:6px 14px 10px 18px; min-width:0; }
 .cdx-composer-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; flex:1; }
 .cdx-picker { display:inline-flex; min-width:0; max-width:100%; }
@@ -401,6 +412,10 @@ const CSS = `
   .cdx-jump-bottom.cdx-jump-bottom { top:-48px; height:40px; min-height:40px; padding:0 14px; font-size:13px; }
   .cdx-composer { border-radius:24px; min-height:92px; padding-top:7px; }
   .cdx-textarea { padding:2px 14px 0; max-height:160px; font-size:16px; line-height:24px; }
+  .cdx-attachments { padding:2px 12px 4px; }
+  .cdx-attachment-name { max-width:140px; }
+  .cdx-attachment-remove.cdx-attachment-remove { width:32px; height:32px; min-width:32px; }
+  .cdx-attach-btn.cdx-attach-btn { height:34px; min-height:34px; padding:0 9px; font-size:13px; }
   .cdx-composer-bar { padding:6px 10px 9px; gap:6px; align-items:flex-end; }
   .cdx-composer-meta { gap:5px 6px; }
   .cdx-picker-trigger { height:34px; padding:0 9px; font-size:13px; border-radius:10px; }
@@ -1793,9 +1808,106 @@ function joinTextParts(value) {
   }).filter((t) => t !== '').join('\n')
 }
 
+const ATTACHED_IMAGE_ONLY_PROMPT = '请查看所附图片。'
+const MAX_ATTACHMENT_COUNT = 12
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+const ATTACHMENT_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'heic', 'heif', 'ico', 'tif', 'tiff'])
+
+function formatAttachmentSize(bytes) {
+  const value = Number(bytes)
+  if (!Number.isFinite(value) || value < 0) return ''
+  if (value < 1024) return `${Math.round(value)} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`
+  return `${(value / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+function isImageAttachmentFile(name, mime) {
+  const type = typeof mime === 'string' ? mime.trim().toLowerCase() : ''
+  if (type.startsWith('image/')) return true
+  const text = typeof name === 'string' ? name.trim().toLowerCase() : ''
+  const dot = text.lastIndexOf('.')
+  if (dot < 0) return false
+  return ATTACHMENT_IMAGE_EXTENSIONS.has(text.slice(dot + 1))
+}
+
+function localImagePaths(content) {
+  if (!Array.isArray(content)) return []
+  const paths = []
+  for (const part of content) {
+    const rec = asRecord(part)
+    if (!rec || rec.type !== 'localImage' || typeof rec.path !== 'string') continue
+    const path = rec.path.trim()
+    if (path !== '' && !paths.includes(path)) paths.push(path)
+  }
+  return paths
+}
+
+function userMessagePresentation(content) {
+  const images = localImagePaths(content)
+  let text = joinTextParts(content)
+  if (images.length > 0 && text.trim() === ATTACHED_IMAGE_ONLY_PROMPT) text = ''
+  return { text, images }
+}
+
+function buildAttachmentInput(text, attachments) {
+  const trimmed = typeof text === 'string' ? text.trim() : ''
+  const paths = []
+  for (const attachment of Array.isArray(attachments) ? attachments : []) {
+    const rec = asRecord(attachment)
+    if (!rec || typeof rec.path !== 'string') continue
+    const path = rec.path.trim()
+    if (path !== '' && !paths.includes(path)) paths.push(path)
+  }
+  const input = []
+  if (trimmed !== '') input.push({ type: 'text', text: trimmed })
+  if (paths.length > 0) {
+    if (trimmed === '') input.push({ type: 'text', text: ATTACHED_IMAGE_ONLY_PROMPT })
+    for (const path of paths) input.push({ type: 'localImage', path })
+  }
+  return input
+}
+
+function normalizeUploadedAttachment(value) {
+  const rec = asRecord(value)
+  if (!rec || rec.image !== true) return null
+  const path = typeof rec.path === 'string' ? rec.path.trim() : ''
+  if (path === '') return null
+  const rawName = typeof rec.name === 'string' ? rec.name.trim() : ''
+  const fallbackName = path.split(/[\\/]/).pop() || '图片'
+  const rawSize = Number(rec.size)
+  return {
+    name: rawName || fallbackName,
+    path,
+    size: Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0,
+    image: true,
+  }
+}
+
+function steerContentKey(content) {
+  if (!Array.isArray(content)) return '[]'
+  return JSON.stringify(content.map((part) => {
+    const rec = asRecord(part) || {}
+    return { type: rec.type, text: rec.text, path: rec.path, url: rec.url }
+  }))
+}
+
+function mergeAttachments(current, additions) {
+  const next = []
+  const seen = new Set()
+  for (const list of [current, additions]) {
+    for (const attachment of Array.isArray(list) ? list : []) {
+      const rec = asRecord(attachment)
+      if (!rec || typeof rec.path !== 'string' || rec.path === '' || seen.has(rec.path)) continue
+      seen.add(rec.path)
+      next.push(rec)
+    }
+  }
+  return next
+}
+
 function promptTextOfItem(item) {
   if (!item || item.type !== 'userMessage') return ''
-  return joinTextParts(item.content).trim()
+  return userMessagePresentation(item.content).text.trim()
 }
 
 function addPromptHistoryItem(entry, item) {
@@ -2512,6 +2624,45 @@ function PlanItem({ item, cwd, timeMs }) {
       : null)
 }
 
+function notifyMediaLayoutEvent(event, defer) {
+  const target = event && event.currentTarget
+  if (!target || typeof target.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return
+  const dispatch = () => {
+    try { target.dispatchEvent(new CustomEvent('cdx-media-load', { bubbles: true })) } catch { /* 节点已卸载或事件不可用 */ }
+  }
+  if (defer && typeof requestAnimationFrame === 'function') requestAnimationFrame(dispatch)
+  else dispatch()
+}
+
+function UserMessageImages({ paths }) {
+  const seen = new Set()
+  const nodes = []
+  for (const raw of Array.isArray(paths) ? paths : []) {
+    if (typeof raw !== 'string' || raw === '' || seen.has(raw)) continue
+    seen.add(raw)
+    const src = localFileMediaUrl(raw)
+    if (!src) continue
+    const name = raw.split(/[\\/]/).pop() || '图片'
+    nodes.push(h('a', {
+      key: raw,
+      className: 'cdx-msg-image-link',
+      href: src,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: `查看图片：${name}`,
+    }, h('img', {
+      className: 'cdx-msg-image',
+      src,
+      alt: `图片附件 ${name}`,
+      loading: 'lazy',
+      decoding: 'async',
+      onLoad: (event) => notifyMediaLayoutEvent(event, false),
+      onError: (event) => notifyMediaLayoutEvent(event, true),
+    })))
+  }
+  return nodes.length > 0 ? h('div', { className: 'cdx-msg-images' }, nodes) : null
+}
+
 function renderItem(item, key, ctx) {
   if (!item || typeof item !== 'object') return null
   const streaming = Boolean(ctx && ctx.streaming)
@@ -2520,11 +2671,12 @@ function renderItem(item, key, ctx) {
   const turnModel = ctx && typeof ctx.turnModel === 'string' ? ctx.turnModel : ''
   switch (item.type) {
     case 'userMessage': {
-      const text = joinTextParts(item.content)
+      const presentation = userMessagePresentation(item.content)
       return h('div', { className: `cdx-msg-user${searchHit ? ' cdx-msg-search-hit' : ''}`, key, tabIndex: searchHit ? -1 : undefined },
         h('div', { className: 'cdx-msg-user-stack' },
           timeMs !== null ? h(ItemTime, { ms: timeMs }) : null,
-          h(P.UserMessageBubble, { className: 'cdx-bubble' }, text)))
+          presentation.text !== '' ? h(P.UserMessageBubble, { className: 'cdx-bubble' }, presentation.text) : null,
+          h(UserMessageImages, { paths: presentation.images })))
     }
     case 'agentMessage':
       return h('div', { className: `cdx-msg-assistant${searchHit ? ' cdx-msg-search-hit' : ''}`, key, tabIndex: searchHit ? -1 : undefined },
@@ -3233,6 +3385,11 @@ function CodexPage() {
   const draftRef = useRef('')
   const draftKeyRef = useRef(NEW_DRAFT_KEY)
   const threadDraftsRef = useRef(new Map())
+  const [attachments, setAttachments] = useState([])
+  const attachmentsRef = useRef([])
+  const attachmentDraftsRef = useRef(new Map())
+  const [uploadingAttachment, setUploadingAttachment] = useState(false)
+  const fileInputRef = useRef(null)
   const promptHistoriesRef = useRef(new Map())
   const promptNavRef = useRef({ index: null, draft: '' })
   const forgottenDraftIdsRef = useRef(new Set())
@@ -3431,6 +3588,33 @@ function CodexPage() {
     if (selectedIdRef.current === threadId) resetPromptHistoryNavigation()
   }
 
+  const setComposerAttachments = (next) => {
+    const value = Array.isArray(next) ? next : []
+    attachmentsRef.current = value
+    setAttachments(value)
+  }
+
+  const notifyAttachmentMediaLayout = (defer) => {
+    const el = scrollRef.current
+    if (!el || typeof el.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return
+    const dispatch = () => {
+      try { el.dispatchEvent(new CustomEvent('cdx-media-load')) } catch { /* 滚动区已卸载或事件不可用 */ }
+    }
+    if (defer && typeof requestAnimationFrame === 'function') requestAnimationFrame(dispatch)
+    else dispatch()
+  }
+
+  const restoreAttachmentsForKey = (key, previous) => {
+    if (!Array.isArray(previous) || previous.length === 0) return
+    if (key !== NEW_DRAFT_KEY && forgottenDraftIdsRef.current.has(key)) return
+    if (draftKeyRef.current === key) {
+      setComposerAttachments(mergeAttachments(previous, attachmentsRef.current))
+    } else {
+      const saved = attachmentDraftsRef.current.get(key) || []
+      attachmentDraftsRef.current.set(key, mergeAttachments(previous, saved))
+    }
+  }
+
   const storeDraft = (key, value) => {
     if (key !== NEW_DRAFT_KEY && (typeof key !== 'string' || key === '')) return
     const next = typeof value === 'string' ? value : ''
@@ -3450,21 +3634,26 @@ function CodexPage() {
     const currentValue = draftRef.current
     if (currentValue === '') threadDraftsRef.current.delete(currentKey)
     else threadDraftsRef.current.set(currentKey, currentValue)
+    if (attachmentsRef.current.length === 0) attachmentDraftsRef.current.delete(currentKey)
+    else attachmentDraftsRef.current.set(currentKey, attachmentsRef.current)
     draftKeyRef.current = nextKey
     const nextValue = threadDraftsRef.current.get(nextKey) || ''
     draftRef.current = nextValue
     setDraft(nextValue)
+    setComposerAttachments(attachmentDraftsRef.current.get(nextKey) || [])
   }
 
   const forgetThreadDraft = (id) => {
     if (typeof id !== 'string' || id === '') return
     forgottenDraftIdsRef.current.add(id)
     threadDraftsRef.current.delete(id)
+    attachmentDraftsRef.current.delete(id)
     if (draftKeyRef.current === id) {
       draftKeyRef.current = NEW_DRAFT_KEY
       const nextValue = threadDraftsRef.current.get(NEW_DRAFT_KEY) || ''
       draftRef.current = nextValue
       setDraft(nextValue)
+      setComposerAttachments(attachmentDraftsRef.current.get(NEW_DRAFT_KEY) || [])
       resetPromptHistoryNavigation()
     }
   }
@@ -4206,17 +4395,17 @@ function CodexPage() {
   const reconcilePendingSteerItem = (threadId, turnId, item) => {
     if (!item || item.type !== 'userMessage' || typeof item.id !== 'string') return
     if (typeof threadId !== 'string' || typeof turnId !== 'string') return
-    const text = joinTextParts(item.content).trim()
+    const incomingKey = steerContentKey(item.content)
     let echoedId = null
     updatePendingSteers((prev) => {
       const relevant = prev.filter((p) => p.threadId === threadId && p.turnId === turnId)
       if (relevant.length === 0) return prev
-      // 两阶段匹配：先按 clientUserMessageId 精确命中，再在尚未见过该回声 id 的 pending 里按文本回退。
+      // 两阶段匹配：先按 clientUserMessageId 精确命中，再在尚未见过该回声 id 的 pending 里按输入内容（文本与图片路径）回退。
       let match = relevant.find((p) => p.id === item.id) || null
       if (!match) {
         match = relevant.find((p) => {
           const known = Array.isArray(p.knownUserIds) ? p.knownUserIds : []
-          return !known.includes(item.id) && text !== '' && text === p.text.trim()
+          return !known.includes(item.id) && p.inputKey === incomingKey
         }) || null
       }
       let changed = match !== null
@@ -4665,9 +4854,79 @@ function CodexPage() {
     return list.some((m) => m && m.mode === 'plan')
   }, [collabModes])
 
+  const uploadAttachmentFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter((file) => file && typeof file.name === 'string')
+    if (files.length === 0 || busy || uploadingAttachment || forkingResponse !== null || forkingResponseRef.current !== null) return
+    if (attachmentsRef.current.length + files.length > MAX_ATTACHMENT_COUNT) {
+      setAlert(`最多添加 ${MAX_ATTACHMENT_COUNT} 张图片附件。`)
+      return
+    }
+    const invalid = files.find((file) => !isImageAttachmentFile(file.name, file.type))
+    if (invalid) {
+      setAlert(`目前只支持图片附件：${invalid.name}`)
+      return
+    }
+    const empty = files.find((file) => file.size === 0)
+    if (empty) {
+      setAlert(`图片附件内容为空：${empty.name}`)
+      return
+    }
+    const oversized = files.find((file) => file.size > MAX_ATTACHMENT_BYTES)
+    if (oversized) {
+      setAlert(`图片附件过大：${oversized.name}（上限 10 MiB）`)
+      return
+    }
+    const uploadKey = draftKeyRef.current
+    setUploadingAttachment(true)
+    setAlert('')
+    try {
+      for (const file of files) {
+        const response = await fetch(`${API}/uploads?name=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          headers: { 'content-type': file.type || 'application/octet-stream' },
+          body: file,
+          cache: 'no-store',
+        })
+        let payload = null
+        try { payload = await response.json() } catch { /* 下方统一报错 */ }
+        if (!response.ok || !payload || payload.ok !== true) {
+          const reason = payload && typeof payload.error === 'string' && payload.error !== ''
+            ? payload.error
+            : `上传失败（${response.status}）`
+          throw new Error(reason)
+        }
+        const attachment = normalizeUploadedAttachment(payload.file)
+        if (!attachment) throw new Error('服务端返回的附件信息无效')
+        if (uploadKey !== NEW_DRAFT_KEY && forgottenDraftIdsRef.current.has(uploadKey)) continue
+        if (draftKeyRef.current === uploadKey) {
+          setComposerAttachments(mergeAttachments(attachmentsRef.current, [attachment]))
+        } else {
+          const saved = attachmentDraftsRef.current.get(uploadKey) || []
+          attachmentDraftsRef.current.set(uploadKey, mergeAttachments(saved, [attachment]))
+        }
+      }
+    } catch (error) {
+      setAlert(`图片上传失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setUploadingAttachment(false)
+    }
+  }
+
+  const handleAttachmentInput = (event) => {
+    const input = event && event.target
+    const files = input && input.files ? Array.from(input.files) : []
+    if (input) input.value = ''
+    if (files.length > 0) void uploadAttachmentFiles(files)
+  }
+
+  const removeAttachment = (path) => {
+    setComposerAttachments(attachmentsRef.current.filter((attachment) => attachment.path !== path))
+  }
+
   const handleSend = async () => {
     const text = draft.trim()
-    if (text === '' || busy || forkingResponse !== null || forkingResponseRef.current !== null) return
+    const sendingAttachments = attachmentsRef.current.slice()
+    if ((text === '' && sendingAttachments.length === 0) || busy || uploadingAttachment || forkingResponse !== null || forkingResponseRef.current !== null) return
     if (!statusRef.current || !statusRef.current.connected) {
       setAlert(statusRef.current && statusRef.current.url ? 'Codex 服务端尚未连接，无法发送。' : '未配置 Codex 服务地址（appServerUrl）。')
       return
@@ -4676,16 +4935,21 @@ function CodexPage() {
       setAlert(unavailableModelAlertText(selectedModelRef.current))
       return
     }
+    const input = buildAttachmentInput(text, sendingAttachments)
+    if (input.length === 0) return
     setBusy(true)
     setAlert('')
     forceScrollRef.current = true
     followPresentRef.current = true
     setJumpRequestSeq((seq) => seq + 1)
-    let targetDraftKey = draftKeyRef.current
+    const originDraftKey = draftKeyRef.current
+    let targetDraftKey = originDraftKey
     const submittedFromNew = selectedIdRef.current === null && targetDraftKey === NEW_DRAFT_KEY
     const submittedSelection = newSelectionRef.current
     resetPromptHistoryNavigation()
     storeDraft(targetDraftKey, '')
+    attachmentDraftsRef.current.delete(originDraftKey)
+    setComposerAttachments([])
     let steeringId = null
     let steeringThreadId = null
     let submittingThreadId = null
@@ -4701,11 +4965,14 @@ function CodexPage() {
         for (const item of Array.isArray(liveTurn.items) ? liveTurn.items : []) {
           if (item && item.type === 'userMessage' && typeof item.id === 'string') knownUserIds.push(item.id)
         }
-        updatePendingSteers((prev) => [...prev.filter((p) => p.id !== steeringId), { id: steeringId, threadId, turnId: liveTurn.id, text, knownUserIds }])
+        updatePendingSteers((prev) => [...prev.filter((p) => p.id !== steeringId), {
+          id: steeringId, threadId, turnId: liveTurn.id, text, knownUserIds,
+          attachments: sendingAttachments, inputKey: steerContentKey(input),
+        }])
         const steered = await rpc('turn/steer', {
           threadId,
           expectedTurnId: liveTurn.id,
-          input: [{ type: 'text', text }],
+          input,
           clientUserMessageId: steeringId,
         })
         if (steered && typeof steered.turnId === 'string' && steered.turnId !== liveTurn.id) {
@@ -4779,7 +5046,7 @@ function CodexPage() {
       serviceTier = effectiveServiceTier(selectedServiceTierRef.current, (modelsRef.current || []).find((m) => m && m.id === model))
       const turnParams = {
         threadId,
-        input: [{ type: 'text', text }],
+        input,
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(summary ? { summary } : {}),
@@ -4863,14 +5130,18 @@ function CodexPage() {
           setAlert(`追加指令失败：${message}`)
           if (steeringThreadId && !forgottenDraftIdsRef.current.has(steeringThreadId)) {
             const current = threadDraftsRef.current.get(steeringThreadId) || ''
-            const restored = current.trim() === '' ? text : `${text}\n\n${current}`
+            const restored = text === '' ? current : current.trim() === '' ? text : `${text}\n\n${current}`
             storeDraft(steeringThreadId, restored)
+            restoreAttachmentsForKey(steeringThreadId, sendingAttachments)
           }
         }
         if (steeringThreadId) void refreshActive(steeringThreadId)
       } else {
         setAlert(message)
-        if (!forgottenDraftIdsRef.current.has(targetDraftKey) && (threadDraftsRef.current.get(targetDraftKey) || '') === '') storeDraft(targetDraftKey, text)
+        if (!forgottenDraftIdsRef.current.has(targetDraftKey)) {
+          if ((threadDraftsRef.current.get(targetDraftKey) || '') === '') storeDraft(targetDraftKey, text)
+          restoreAttachmentsForKey(targetDraftKey, sendingAttachments)
+        }
       }
     } finally {
       if (submittingThreadId) setThreadSubmitting(submittingThreadId, false)
@@ -5213,7 +5484,7 @@ function CodexPage() {
     } else {
       lastScrollTopRef.current = scrollTop
     }
-  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed, threadActivityVersion])
+  }, [activeThread, pending, pendingSteers, loadingThread, pane, jumpRequestSeq, pendingCollapsed, threadActivityVersion, attachments.length])
 
   // Markdown 内图片异步加载/失败会改变消息高度；仅在跟随底部时重新贴底，向上阅读时不抢位置。
   useEffect(() => {
@@ -5540,7 +5811,9 @@ function CodexPage() {
       for (const pendingSteer of pendingSteers) {
         if (pendingSteer.threadId !== thread.id || pendingSteer.turnId !== turn.id) continue
         nodes.push(h('div', { className: 'cdx-msg-user cdx-msg-pending', key: `steer-${pendingSteer.id}` },
-          h(P.UserMessageBubble, { className: 'cdx-bubble' }, pendingSteer.text)))
+          h('div', { className: 'cdx-msg-user-stack' },
+            pendingSteer.text !== '' ? h(P.UserMessageBubble, { className: 'cdx-bubble' }, pendingSteer.text) : null,
+            h(UserMessageImages, { paths: (pendingSteer.attachments || []).map((attachment) => attachment && attachment.path).filter(Boolean) }))))
       }
       if (turn.error && typeof turn.error.message === 'string' && turn.error.message !== '') {
         nodes.push(h('div', { className: 'cdx-msg-error', key: `${turn.id}-err` }, turn.error.message))
@@ -6017,6 +6290,36 @@ function CodexPage() {
               thread: activeThread,
             }))) : null,
           h('div', { className: 'cdx-composer' },
+            h('input', {
+              className: 'cdx-file-input',
+              ref: fileInputRef,
+              type: 'file',
+              accept: 'image/*',
+              multiple: true,
+              tabIndex: -1,
+              'aria-hidden': 'true',
+              onChange: handleAttachmentInput,
+            }),
+            attachments.length > 0 ? h('div', { className: 'cdx-attachments', role: 'list', 'aria-label': '图片附件' },
+              attachments.map((attachment) => h('div', { key: attachment.path, className: 'cdx-attachment', role: 'listitem' },
+                h('img', {
+                  className: 'cdx-attachment-thumb',
+                  src: localFileMediaUrl(attachment.path),
+                  alt: '',
+                  loading: 'lazy',
+                  decoding: 'async',
+                  onLoad: () => notifyAttachmentMediaLayout(false),
+                  onError: () => notifyAttachmentMediaLayout(true),
+                }),
+                h('span', { className: 'cdx-attachment-name', title: attachment.name }, attachment.name),
+                h('span', { className: 'cdx-attachment-size' }, formatAttachmentSize(attachment.size)),
+                h(P.Button, {
+                  variant: 'ghost', size: 'sm', className: 'cdx-attachment-remove',
+                  'aria-label': `移除图片附件 ${attachment.name}`,
+                  title: '移除图片附件',
+                  icon: h(P.IconCloseOutlineRegular, { size: 12 }),
+                  onClick: () => removeAttachment(attachment.path),
+                })))) : null,
             h('textarea', {
               className: 'cdx-textarea',
               ref: textareaRef,
@@ -6037,6 +6340,15 @@ function CodexPage() {
             }),
             h('div', { className: 'cdx-composer-bar' },
               h('div', { className: 'cdx-composer-meta' },
+                h(P.Button, {
+                  variant: 'ghost', size: 'sm', className: 'cdx-attach-btn',
+                  'aria-label': uploadingAttachment ? '正在上传图片附件' : '添加图片附件',
+                  'aria-busy': uploadingAttachment,
+                  title: uploadingAttachment ? '正在上传图片…' : '添加图片附件（仅支持图片，最多 12 张，单张不超过 10 MiB）',
+                  disabled: busy || uploadingAttachment || forkingResponse !== null,
+                  icon: h(P.IconPaperclipOutlineRegular, { size: 15 }),
+                  onClick: () => { if (fileInputRef.current) fileInputRef.current.click() },
+                }, '图片'),
                 permissionOptions.length > 0 ? h(MenuPicker, {
                   value: modeId,
                   options: permissionOptions,
@@ -6110,7 +6422,7 @@ function CodexPage() {
                     onChange: (event) => { setNewCwd(event.target.value); newCwdRef.current = event.target.value },
                   })),
               h('div', { className: 'cdx-composer-send' },
-                turnRunning && draft.trim() === ''
+                turnRunning && draft.trim() === '' && attachments.length === 0
                   ? h(P.Button, {
                     variant: 'primary', size: 'md', className: 'cdx-send stop',
                     'aria-label': forkingResponse !== null ? '正在分叉对话' : busy ? '正在发送追加指令' : '停止这一回合',
@@ -6123,7 +6435,7 @@ function CodexPage() {
                     variant: 'primary', size: 'md', className: 'cdx-send',
                     'aria-label': forkingResponse !== null ? '正在分叉对话' : turnRunning ? '追加指令' : '发送',
                     title: forkingResponse !== null ? '正在分叉对话…' : turnRunning ? '追加到正在运行的回合（不中断任务）' : '发送',
-                    disabled: busy || forkingResponse !== null || draft.trim() === '' || !(status && status.connected),
+                    disabled: busy || uploadingAttachment || forkingResponse !== null || (draft.trim() === '' && attachments.length === 0) || !(status && status.connected),
                     icon: h(P.IconSendOutlineRegular, { size: 18 }),
                     onClick: () => { void handleSend() },
                   })))),

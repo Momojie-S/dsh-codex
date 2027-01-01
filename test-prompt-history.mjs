@@ -131,3 +131,22 @@ test('promptHistoryStep: empty history and non-arrow keys stay untouched; single
   assert.equal(back.value, '草稿')
   assert.deepEqual(plain(back.nav), { index: null, draft: '' })
 })
+
+test('promptTextOfItem: ignores the synthetic image-only prompt when localImage is present', () => {
+  assert.equal(api.promptTextOfItem({
+    type: 'userMessage',
+    content: [{ type: 'text', text: '请查看所附图片。' }, { type: 'localImage', path: '/tmp/a.png' }],
+  }), '')
+  assert.equal(api.promptTextOfItem({
+    type: 'userMessage',
+    content: [{ type: 'text', text: '  看看这张图  ' }, { type: 'localImage', path: '/tmp/a.png' }],
+  }), '看看这张图')
+  assert.equal(api.promptTextOfItem({
+    type: 'userMessage',
+    content: [{ type: 'text', text: '请查看所附图片。' }],
+  }), '请查看所附图片。')
+  assert.equal(api.promptTextOfItem({
+    type: 'userMessage',
+    content: [{ type: 'localImage', path: '/tmp/a.png' }],
+  }), '')
+})
