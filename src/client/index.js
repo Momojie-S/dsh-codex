@@ -360,6 +360,11 @@ const CSS = `
 .cdx-wm-add-input { flex:1 1 200px; min-width:0; height:36px; }
 .cdx-wm-add-input input { font-size:13px; }
 .cdx-wm-add-btn.cdx-wm-add-btn { flex:none; height:36px; min-height:36px; padding:0 12px; font-size:13px; border-radius:10px; gap:4px; }
+.cdx-wm-filter-row { display:flex; align-items:center; gap:6px; min-width:0; }
+.cdx-wm-filter-input { flex:1 1 auto; min-width:0; height:36px; }
+.cdx-wm-filter-input input { font-size:13px; }
+.cdx-wm-filter-clear.cdx-wm-filter-clear { flex:none; width:30px; min-width:30px; height:30px; min-height:30px; padding:0; border-radius:9px; }
+.cdx-wm-order-lock-hint { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 .cdx-wm-list { display:flex; flex-direction:column; min-width:0; margin-top:4px; }
 .cdx-wm-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; padding:9px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12)); min-width:0; }
 .cdx-wm-row:last-child { border-bottom:none; }
@@ -375,7 +380,7 @@ const CSS = `
 .cdx-wm-rename { flex:1 1 100%; display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
 .cdx-wm-rename-input { flex:1 1 160px; min-width:110px; height:34px; }
 .cdx-wm-rename-input input { font-size:13px; }
-.cdx-wm-add-input input, .cdx-wm-rename-input input { align-self:stretch; height:100%; }
+.cdx-wm-add-input input, .cdx-wm-rename-input input, .cdx-wm-filter-input input { align-self:stretch; height:100%; }
 .cdx-cwd-field { display:flex; flex:1; min-width:120px; max-width:340px; }
 .cdx-cwd-field input { font-size:12px; }
 .cdx-cwd-field.cdx-settings-cwd-field { flex:1 1 100%; min-width:0; max-width:none; height:38px; }
@@ -421,7 +426,9 @@ const CSS = `
   .cdx-workspace-picker.cdx-workspace-picker { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-wm-add-input { height:40px; }
   .cdx-wm-rename-input { height:40px; }
-  .cdx-wm-add-input input, .cdx-wm-rename-input input { font-size:16px; }
+  .cdx-wm-filter-input { height:40px; }
+  .cdx-wm-add-input input, .cdx-wm-rename-input input, .cdx-wm-filter-input input { font-size:16px; }
+  .cdx-wm-filter-clear.cdx-wm-filter-clear { width:40px; min-width:40px; height:40px; min-height:40px; }
   .cdx-wm-add-btn.cdx-wm-add-btn { height:40px; min-height:40px; font-size:14px; }
   .cdx-wm-action.cdx-wm-action { height:40px; min-height:40px; padding:0 10px; font-size:13px; }
   .cdx-wm-order.cdx-wm-order { width:40px; min-width:40px; padding:0; }
@@ -1760,6 +1767,28 @@ function buildWorkspaceOptions({ defaultCwd = '', threads = [], extraCwds = [], 
       isDefault: defaultKey !== '' && defaultKey === item.id,
     }
   })
+}
+
+function normalizeWorkspaceFilterText(value) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase().replace(/\\/g, '/') : ''
+  if (raw === '') return ''
+  const trimmed = raw.replace(/\/+$/, '')
+  return trimmed === '' ? '/' : trimmed
+}
+
+function workspaceMatchesFilter(option, query) {
+  const rawQuery = typeof query === 'string' ? query : ''
+  const terms = rawQuery.trim().split(/\s+/).map((term) => normalizeWorkspaceFilterText(term)).filter(Boolean)
+  if (terms.length === 0) return true
+  if (!option || typeof option !== 'object') return false
+  const name = normalizeWorkspaceFilterText(option.text)
+  const path = normalizeWorkspaceFilterText(option.description)
+  return terms.every((term) => name.includes(term) || path.includes(term))
+}
+
+function filterWorkspaceOptions(options, query) {
+  const list = Array.isArray(options) ? options : []
+  return list.filter((option) => workspaceMatchesFilter(option, query))
 }
 
 function workspaceMatchesThread(thread, workspaceKey) {
@@ -3702,22 +3731,31 @@ function ConfirmDeleteDialog({ open, busy, onCancel, onConfirm }) {
 function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetDefault, onRemove, onClose }) {
   const [addDraft, setAddDraft] = useState('')
   const [addError, setAddError] = useState('')
+  const [filterQuery, setFilterQuery] = useState('')
   const [renameKey, setRenameKey] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef(null)
+  const filterInputRef = useRef(null)
   const pendingFocusRef = useRef(null)
+  const showFilter = options.length >= 2
+  const activeFilter = showFilter ? filterQuery : ''
+  const filterActive = activeFilter.trim() !== ''
+  const visibleOptions = filterActive ? filterWorkspaceOptions(options, activeFilter) : options
   const optionSignature = options.map((option) => option.id).sort().join('\u0001')
+  useEffect(() => {
+    if (!showFilter && filterQuery !== '') setFilterQuery('')
+  }, [showFilter, filterQuery])
   useEffect(() => {
     if (renameKey === '') return
     const input = renameInputRef.current
     if (input && typeof input.focus === 'function') input.focus()
   }, [renameKey])
   useEffect(() => {
-    if (renameKey !== '' && !options.some((option) => option.id === renameKey)) {
+    if (renameKey !== '' && !visibleOptions.some((option) => option.id === renameKey)) {
       setRenameKey('')
       setRenameDraft('')
     }
-  }, [options, renameKey])
+  }, [options, filterQuery, renameKey])
   useEffect(() => {
     if (addError !== '') setAddError('')
   }, [optionSignature])
@@ -3728,6 +3766,8 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
     let target = null
     if (pending.action === 'add') {
       target = document.querySelector('input[aria-label="新工作区路径"]')
+    } else if (pending.action === 'filter') {
+      target = document.querySelector('input[aria-label="筛选工作区"]')
     } else {
       const buttons = document.querySelectorAll(`button[data-workspace-action="${pending.action}"]`)
       for (const button of buttons) {
@@ -3737,18 +3777,32 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
         }
       }
     }
+    if (!target) {
+      target = (filterActive ? document.querySelector('input[aria-label="筛选工作区"]') : null)
+        || document.querySelector('input[aria-label="新工作区路径"]')
+    }
     if (target && typeof target.focus === 'function') {
       try { target.focus({ preventScroll: true }) } catch { target.focus() }
     }
-  }, [options, renameKey])
+  }, [options, renameKey, filterQuery])
   const submitAdd = () => {
     const error = onAdd(addDraft)
     if (error) {
       setAddError(error)
+      if (filterActive) {
+        const raw = addDraft.trim()
+        const id = isUsableWorkspaceCwd(raw) ? workspacePathKey(raw) : ''
+        if (id !== ''
+          && options.some((option) => option.id === id)
+          && !visibleOptions.some((option) => option.id === id)) {
+          setFilterQuery('')
+        }
+      }
       return
     }
     setAddDraft('')
     setAddError('')
+    if (filterActive) setFilterQuery('')
   }
   const startRename = (option) => {
     pendingFocusRef.current = null
@@ -3769,13 +3823,16 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
     resetRename()
   }
   const removeOption = (option) => {
-    const index = options.findIndex((item) => item.id === option.id)
-    const neighbor = index >= 0 ? (options[index + 1] || options[index - 1] || null) : null
-    pendingFocusRef.current = neighbor ? { id: neighbor.id, action: 'rename' } : { action: 'add' }
+    const index = visibleOptions.findIndex((item) => item.id === option.id)
+    const neighbor = index >= 0 ? (visibleOptions[index + 1] || visibleOptions[index - 1] || null) : null
+    pendingFocusRef.current = neighbor
+      ? { id: neighbor.id, action: 'rename' }
+      : (filterActive ? { action: 'filter' } : { action: 'add' })
     if (renameKey === option.id) resetRename()
     onRemove(option)
   }
   const moveOption = (option, delta, index) => {
+    if (filterActive) return
     const targetIndex = index + delta
     if (targetIndex < 0 || targetIndex >= options.length) return
     const nextAction = delta < 0
@@ -3783,6 +3840,13 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
       : (targetIndex === options.length - 1 ? 'up' : 'down')
     pendingFocusRef.current = { id: option.id, action: nextAction }
     onMove(option.id, delta)
+  }
+  const clearFilter = () => {
+    setFilterQuery('')
+    const input = filterInputRef.current
+    if (input && typeof input.focus === 'function') {
+      try { input.focus({ preventScroll: true }) } catch { input.focus() }
+    }
   }
   return h(P.Modal, {
     open,
@@ -3824,13 +3888,35 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
       }, '添加')),
     h('div', { className: 'cdx-dialog-hint', id: 'cdx-wm-add-hint' }, '可添加尚无对话的目录；只接受绝对路径。'),
     addError ? h('div', { className: 'cdx-dialog-error', id: 'cdx-wm-add-error', role: 'alert' }, addError) : null,
+    showFilter ? h('div', { className: 'cdx-wm-filter-row' },
+      h(P.Input, {
+        className: 'cdx-wm-filter-input',
+        ref: filterInputRef,
+        icon: h(P.IconSearchOutlineRegular, { size: 16 }),
+        value: filterQuery,
+        placeholder: '按名称或路径筛选工作区',
+        'aria-label': '筛选工作区',
+        'aria-controls': 'cdx-wm-list',
+        onChange: (event) => setFilterQuery(event.target.value),
+      }),
+      filterQuery !== '' ? h(P.Button, {
+        variant: 'ghost', size: 'sm', className: 'cdx-wm-filter-clear',
+        'aria-label': '清除工作区筛选', title: '清除工作区筛选',
+        icon: h(P.IconCloseOutlineRegular, { size: 14 }),
+        onClick: clearFilter,
+      }) : null,
+      filterActive ? h('span', { id: 'cdx-wm-order-lock-hint', className: 'cdx-wm-order-lock-hint' }, '筛选时不能调整顺序') : null) : null,
     options.length === 0 ? h('div', { className: 'cdx-dialog-hint' }, '还没有可管理的工作区，可在上方添加。') : null,
-    h('div', { className: 'cdx-wm-list', role: 'list' },
-      options.map((option, index) => {
+    options.length > 0 && filterActive && visibleOptions.length === 0
+      ? h('div', { className: 'cdx-dialog-hint', role: 'status' }, '没有匹配的工作区。')
+      : null,
+    h('div', { id: 'cdx-wm-list', className: 'cdx-wm-list', role: 'list' },
+      visibleOptions.map((option, index) => {
         const renaming = renameKey === option.id
         const first = index === 0
-        const last = index === options.length - 1
+        const last = index === visibleOptions.length - 1
         const isDefault = option.isDefault === true
+        const orderLocked = filterActive
         return h('div', { key: option.id, className: 'cdx-wm-row', role: 'listitem' },
           h('div', { className: 'cdx-wm-main' },
             h('div', { className: 'cdx-wm-heading' },
@@ -3867,18 +3953,20 @@ function WorkspaceManagerDialog({ open, options, onAdd, onRename, onMove, onSetD
                 variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-wm-order',
                 'data-workspace-action': 'up', 'data-workspace-key': option.id,
                 'aria-label': `上移工作区 ${option.text}`,
-                title: first ? '已是第一个工作区' : `上移工作区 ${option.text}`,
+                'aria-describedby': orderLocked ? 'cdx-wm-order-lock-hint' : undefined,
+                title: orderLocked ? '筛选时不能调整顺序' : (first ? '已是第一个工作区' : `上移工作区 ${option.text}`),
                 icon: h(P.IconChevronUpOutlineRegular, { size: 14 }),
-                disabled: first,
+                disabled: orderLocked || first,
                 onClick: () => moveOption(option, -1, index),
               }),
               h(P.Button, {
                 variant: 'ghost', size: 'sm', className: 'cdx-wm-action cdx-wm-order',
                 'data-workspace-action': 'down', 'data-workspace-key': option.id,
                 'aria-label': `下移工作区 ${option.text}`,
-                title: last ? '已是最后一个工作区' : `下移工作区 ${option.text}`,
+                'aria-describedby': orderLocked ? 'cdx-wm-order-lock-hint' : undefined,
+                title: orderLocked ? '筛选时不能调整顺序' : (last ? '已是最后一个工作区' : `下移工作区 ${option.text}`),
                 icon: h(P.IconChevronDownOutlineRegular, { size: 14 }),
-                disabled: last,
+                disabled: orderLocked || last,
                 onClick: () => moveOption(option, 1, index),
               }),
               h(P.Button, {

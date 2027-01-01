@@ -30,6 +30,8 @@ const snippet = source.slice(start, end) + `\nglobalThis.__workspaceApi = {
   workspaceDefaultNewCwd,
   workspaceRegistryHides,
   buildWorkspaceOptions,
+  workspaceMatchesFilter,
+  filterWorkspaceOptions,
   workspaceMatchesThread,
   workspaceMenuValue,
   loadStoredWorkspaceCwd,
@@ -519,4 +521,42 @@ test('workspace default: normalizes hidden/invalid values, set/clear preserves f
   }))
   assert.equal(slashDefault.length, 1)
   assert.equal(slashDefault[0].isDefault, true)
+})
+
+test('workspace filter: matches name/path case-insensitively with slash normalization and AND terms, preserving order', () => {
+  const options = [
+    { id: 'D:/work/alpha', cwd: 'D:\\work\\alpha', text: '项目甲', description: 'D:\\work\\alpha' },
+    { id: 'D:/work/app', cwd: 'D:/work/app', text: 'Shared Name', description: 'D:/work/app' },
+    { id: 'D:/other/shared', cwd: 'D:/other/shared', text: '另一个', description: 'D:\\other\\shared' },
+  ]
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '')), plain(options))
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '   ')), plain(options))
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, null)), plain(options))
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'shared')), [plain(options[1]), plain(options[2])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'SHARED name')), [plain(options[1])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '项目甲')), [plain(options[0])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'd:/work')), [plain(options[0]), plain(options[1])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'd:/work/alpha/')), [plain(options[0])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'D:\\work\\alpha\\')), [plain(options[0])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '项目甲 d:/work/alpha/')), [plain(options[0])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, 'D:\\other\\')), [plain(options[2])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '项目 d:/work')), [plain(options[0])])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '项目 shared')), [])
+  assert.deepEqual(plain(api.filterWorkspaceOptions(options, '不存在')), [])
+  for (const query of ['', '   ', null, undefined, 42]) {
+    assert.equal(api.workspaceMatchesFilter(null, query), true, String(query))
+    assert.equal(api.workspaceMatchesFilter(undefined, query), true, String(query))
+  }
+  for (const query of ['x', '项目']) {
+    assert.equal(api.workspaceMatchesFilter(null, query), false, query)
+    assert.equal(api.workspaceMatchesFilter({}, query), false, query)
+  }
+  assert.equal(api.workspaceMatchesFilter({ text: 42, description: null }, 'x'), false)
+  assert.equal(api.workspaceMatchesFilter({ text: 'A\\B', description: '' }, 'a/b'), true)
+  assert.equal(api.workspaceMatchesFilter({ text: 'A\\B', description: '' }, 'a/b/'), true)
+  assert.equal(api.workspaceMatchesFilter({ text: 'root', description: 'D:\\' }, 'd:\\'), true)
+  assert.equal(api.workspaceMatchesFilter({ text: 'X', description: '/' }, '/'), true)
+  assert.equal(api.workspaceMatchesFilter({ text: 'plain', description: '' }, '/'), false)
+  assert.deepEqual(plain(api.filterWorkspaceOptions(null, 'x')), [])
+  assert.deepEqual(plain(api.filterWorkspaceOptions({}, 'x')), [])
 })
