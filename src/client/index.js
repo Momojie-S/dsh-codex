@@ -1702,7 +1702,13 @@ function openMediaInNewWindow(url) {
 const COPY_ERROR_PREFIX = '复制回复失败：'
 const COPY_ID_ERROR_PREFIX = '复制对话 ID 失败：'
 const COPY_CWD_ERROR_PREFIX = '复制工作目录失败：'
+const COPY_MARKDOWN_ERROR_PREFIX = '复制对话为 Markdown 失败：'
 const COPY_NOTICE_MS = 1800
+const COPY_THREAD_INFO = {
+  id: { notice: '对话 ID 已复制。', errorPrefix: COPY_ID_ERROR_PREFIX },
+  cwd: { notice: '工作目录已复制。', errorPrefix: COPY_CWD_ERROR_PREFIX },
+  markdown: { notice: '对话已复制为 Markdown。', errorPrefix: COPY_MARKDOWN_ERROR_PREFIX },
+}
 
 async function copyTextToClipboard(text) {
   let clipboardError = null
@@ -3143,6 +3149,33 @@ function finalAgentMessageOfTurn(turn) {
     if (item.phase === 'final_answer') final = item
   }
   return final || fallback
+}
+
+function threadCopyMarkdown(thread) {
+  if (!thread || typeof thread !== 'object') return ''
+  const rawTitle = typeof thread.name === 'string' && thread.name.trim() !== ''
+    ? thread.name.trim()
+    : (typeof thread.preview === 'string' ? thread.preview.trim() : '')
+  const title = rawTitle.replace(/\s+/g, ' ') || '未命名对话'
+  const turns = Array.isArray(thread.turns) ? thread.turns : []
+  const blocks = []
+  for (const turn of turns) {
+    if (!turn || typeof turn !== 'object') continue
+    const items = Array.isArray(turn.items) ? turn.items : []
+    const parts = []
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || item.type !== 'userMessage') continue
+      const text = userMessagePresentation(item.content).text.trim()
+      if (text === '') continue
+      parts.push(text.split(/\r?\n/).map((line) => (line === '' ? '>' : `> ${line}`)).join('\n'))
+    }
+    const final = finalAgentMessageOfTurn(turn)
+    const reply = final && typeof final.text === 'string' ? final.text.trim() : ''
+    if (reply !== '') parts.push(reply)
+    if (parts.length > 0) blocks.push(parts.join('\n\n'))
+  }
+  if (blocks.length === 0) return ''
+  return `# ${title}\n\n${blocks.join('\n\n')}\n`
 }
 
 function badgeForStatus(status) {
@@ -5040,9 +5073,11 @@ function SettingsRow({ title, description, children, stacked, className }) {
     children ? h('div', { className: 'cdx-settings-row-control' }, children) : null)
 }
 
-function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyMarkdown, thread, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const hasCwd = typeof cwd === 'string' && cwd.trim() !== ''
+  const markdown = open && thread ? threadCopyMarkdown(thread) : ''
+  const hasMarkdown = markdown !== ''
   const items = [
     { id: 'pin', label: pinned ? '取消置顶' : '置顶对话', icon: h('span', { className: 'cdx-menu-icon' }, h(pinned ? P.IconPinFillRegular : P.IconPinOutlineRegular, { size: 16 })) },
     { id: 'toolActivity', label: hideToolActivity ? '显示工具活动' : '隐藏工具活动', icon: h('span', { className: 'cdx-menu-icon' }, h(hideToolActivity ? P.IconEyeOutlineRegular : P.IconEyeOffOutlineRegular, { size: 16 })) },
@@ -5050,6 +5085,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCompa
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
     { id: 'copyId', label: '复制对话 ID', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) },
     ...(hasCwd ? [{ id: 'copyCwd', label: '复制工作目录', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconFolderCloseRegular, { size: 16 })) }] : []),
+    ...(hasMarkdown ? [{ id: 'copyMarkdown', label: '复制对话为 Markdown', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) }] : []),
     { id: 'compact', label: '压缩上下文', disabled: compactDisabled === true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCompactOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
     { type: 'separator', id: 'sep-actions' },
@@ -5076,6 +5112,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCompa
       else if (id === 'fork') onFork()
       else if (id === 'copyId') onCopyId()
       else if (id === 'copyCwd') onCopyCwd()
+      else if (id === 'copyMarkdown') onCopyMarkdown(markdown)
       else if (id === 'compact') onCompact()
       else if (id === 'archive') onArchive()
       else if (id === 'delete') onDelete()
@@ -8426,16 +8463,14 @@ function CodexPage({ renderFactorySlot } = {}) {
 
   const copyThreadInfo = async (kind, value) => {
     if (typeof value !== 'string' || value === '') return
-    const isCwd = kind === 'cwd'
-    const errorPrefix = isCwd ? COPY_CWD_ERROR_PREFIX : COPY_ID_ERROR_PREFIX
-    const notice = isCwd ? '工作目录已复制。' : '对话 ID 已复制。'
+    const info = COPY_THREAD_INFO[kind] || COPY_THREAD_INFO.id
     const epoch = ++copyNoticeEpochRef.current
     try {
       await copyTextToClipboard(value)
       if (!copyMountedRef.current || epoch !== copyNoticeEpochRef.current) return
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current)
-      setCopyNotice(notice)
-      setAlert((prev) => (typeof prev === 'string' && prev.startsWith(errorPrefix) ? '' : prev))
+      setCopyNotice(info.notice)
+      setAlert((prev) => (typeof prev === 'string' && prev.startsWith(info.errorPrefix) ? '' : prev))
       copyNoticeTimerRef.current = setTimeout(() => {
         copyNoticeTimerRef.current = null
         setCopyNotice('')
@@ -8444,11 +8479,12 @@ function CodexPage({ renderFactorySlot } = {}) {
       if (!copyMountedRef.current || epoch !== copyNoticeEpochRef.current) return
       if (copyNoticeTimerRef.current) { clearTimeout(copyNoticeTimerRef.current); copyNoticeTimerRef.current = null }
       setCopyNotice('')
-      setAlert(`${errorPrefix}${error instanceof Error ? error.message : String(error)}`)
+      setAlert(`${info.errorPrefix}${error instanceof Error ? error.message : String(error)}`)
     }
   }
   const copyThreadId = () => copyThreadInfo('id', selectedIdRef.current)
   const copyThreadCwd = () => copyThreadInfo('cwd', activeThread && typeof activeThread.cwd === 'string' ? activeThread.cwd.trim() : '')
+  const copyThreadMarkdown = (markdown) => copyThreadInfo('markdown', markdown)
 
   const renderResponseActions = (thread, turn, item) => {
     const turnKey = `${thread.id}:${turn.id}`
@@ -9026,6 +9062,8 @@ function CodexPage({ renderFactorySlot } = {}) {
               onCopyId: () => { void copyThreadId() },
               onCopyCwd: () => { void copyThreadCwd() },
               cwd: activeThread.cwd,
+              onCopyMarkdown: (value) => { void copyThreadMarkdown(value) },
+              thread: activeThread,
               onCompact: () => { void compactThread() },
               compactDisabled: busy || turnRunning || forkingResponse !== null || activeTurn === null,
               onArchive: () => { void archiveThread() },
