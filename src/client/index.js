@@ -2410,7 +2410,7 @@ function threadTitle(thread) {
 
 function threadSummary(raw) {
   const thread = asRecord(raw) || {}
-  const status = asRecord(thread.status)
+  const status = normalizeThreadStatus(thread.status)
   return {
     id: thread.id,
     name: thread.name ?? null,
@@ -2420,7 +2420,7 @@ function threadSummary(raw) {
     modelProvider: thread.modelProvider ?? null,
     createdAt: thread.createdAt ?? null,
     updatedAt: thread.updatedAt ?? null,
-    status: status ? status.type || null : null,
+    status,
     ephemeral: thread.ephemeral === true,
   }
 }
@@ -2429,6 +2429,37 @@ function threadStatusType(status) {
   if (typeof status === 'string') return status
   if (status && typeof status === 'object' && typeof status.type === 'string') return status.type
   return null
+}
+
+function normalizeThreadStatus(status) {
+  if (typeof status === 'string') return status
+  if (!status || typeof status !== 'object' || Array.isArray(status)) return null
+  const type = typeof status.type === 'string' && status.type !== '' ? status.type : null
+  const activeFlags = Array.isArray(status.activeFlags)
+    ? status.activeFlags.filter((flag) => typeof flag === 'string' && flag !== '')
+    : []
+  if (type === null && activeFlags.length === 0) return null
+  return { type, activeFlags }
+}
+
+function threadStatusActiveFlags(status) {
+  if (!status || typeof status !== 'object' || Array.isArray(status)) return []
+  return Array.isArray(status.activeFlags)
+    ? status.activeFlags.filter((flag) => typeof flag === 'string' && flag !== '')
+    : []
+}
+
+function threadStatusWithType(status, type) {
+  const activeFlags = threadStatusActiveFlags(status)
+  return activeFlags.length > 0 ? { type, activeFlags } : type
+}
+
+function waitingKindForStatus(status) {
+  if (!threadStatusIsRunning(status)) return ''
+  const flags = threadStatusActiveFlags(status)
+  if (flags.includes('waitingOnUserInput')) return 'input'
+  if (flags.includes('waitingOnApproval')) return 'approval'
+  return ''
 }
 
 function threadStatusIsRunning(status) {
@@ -2477,6 +2508,15 @@ function waitingRequestKind(pending, threadId) {
   }
   if (approval) return 'approval'
   return request ? 'request' : ''
+}
+
+function waitingThreadKind(pending, threadId, status) {
+  const requestKind = waitingRequestKind(pending, threadId)
+  if (requestKind === 'input') return 'input'
+  const statusKind = waitingKindForStatus(status)
+  if (statusKind === 'input') return 'input'
+  if (requestKind === 'approval' || statusKind === 'approval') return 'approval'
+  return requestKind === 'request' ? 'request' : ''
 }
 
 function thinkingIndicatorText(kind, detailText = '') {
@@ -6606,7 +6646,7 @@ function CodexPage({ renderFactorySlot } = {}) {
       }
       const threadWithLive = liveStatus === undefined
         ? thread
-        : { ...thread, status: { ...(asRecord(thread.status) || {}), type: liveStatus } }
+        : { ...thread, status: liveStatus }
       setThreads((prev) => upsertThreadSummary(prev, threadWithLive))
       setActiveThread((prev) => {
         if (!prev || prev.id !== id) return prev
@@ -6799,9 +6839,10 @@ function CodexPage({ renderFactorySlot } = {}) {
 
   const rememberThreadActivityStatus = (threadId, status) => {
     if (typeof threadId !== 'string' || threadId === '') return
-    const type = threadStatusType(status)
+    const normalized = normalizeThreadStatus(status)
+    const type = threadStatusType(normalized)
     if (type === null || type === '') liveThreadStatusesRef.current.delete(threadId)
-    else liveThreadStatusesRef.current.set(threadId, type)
+    else liveThreadStatusesRef.current.set(threadId, normalized)
     setThreadActivityVersion((value) => value + 1)
   }
 
@@ -6832,7 +6873,7 @@ function CodexPage({ renderFactorySlot } = {}) {
     const liveStatus = liveThreadStatusesRef.current.get(summary.id)
     const rawWithLive = liveStatus === undefined
       ? raw
-      : { ...(asRecord(raw) || {}), status: { ...(asRecord(raw && raw.status) || {}), type: liveStatus } }
+      : { ...(asRecord(raw) || {}), status: liveStatus }
     setThreads((prev) => upsertThreadSummary(prev, rawWithLive))
   }
 
@@ -6916,14 +6957,15 @@ function CodexPage({ renderFactorySlot } = {}) {
       }
       case 'thread/status/changed': {
         const id = params.threadId
-        const type = threadStatusType(params.status) || null
+        const nextStatus = normalizeThreadStatus(params.status)
+        const type = threadStatusType(nextStatus) || null
         if (typeof id === 'string' && id !== '') {
-          rememberThreadActivityStatus(id, type)
+          rememberThreadActivityStatus(id, nextStatus)
           if (type !== 'active') trackActiveTurn(id, '')
           else bumpTrackedActiveTurnRevision(activeTurnRevisionsRef.current, id)
         }
-        setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, status: type } : t)))
-        setActiveThread((prev) => (prev && prev.id === id ? { ...prev, status: type } : prev))
+        setThreads((prev) => prev.map((t) => (t.id === id ? { ...t, status: nextStatus } : t)))
+        setActiveThread((prev) => (prev && prev.id === id ? { ...prev, status: nextStatus } : prev))
         return
       }
       case 'thread/unarchived': {
@@ -6977,8 +7019,9 @@ function CodexPage({ renderFactorySlot } = {}) {
         const startedTurn = asRecord(params.turn)
         const startedThreadId = typeof params.threadId === 'string' && params.threadId !== '' ? params.threadId : ''
         if (startedThreadId !== '') {
-          rememberThreadActivityStatus(startedThreadId, 'active')
-          setThreads((prev) => prev.map((t) => (t.id === startedThreadId ? { ...t, status: 'active' } : t)))
+          const activeStatus = threadStatusWithType(liveThreadStatusesRef.current.get(startedThreadId), 'active')
+          rememberThreadActivityStatus(startedThreadId, activeStatus)
+          setThreads((prev) => prev.map((t) => (t.id === startedThreadId ? { ...t, status: activeStatus } : t)))
         }
         if (startedThreadId !== '' && startedTurn && typeof startedTurn.id === 'string' && startedTurn.id !== '') {
           trackActiveTurn(startedThreadId, startedTurn.id)
@@ -7016,7 +7059,7 @@ function CodexPage({ renderFactorySlot } = {}) {
             const next = prev.map((t) => {
               if (t.id !== completedThreadId) return t
               const nextUpdatedAt = completedAt > (t.updatedAt || 0) ? completedAt : t.updatedAt
-              if (t.status === completedStatus && nextUpdatedAt === t.updatedAt) return t
+              if (threadStatusType(t.status) === completedStatus && nextUpdatedAt === t.updatedAt) return t
               changed = true
               return { ...t, status: completedStatus, updatedAt: nextUpdatedAt }
             })
@@ -7624,7 +7667,7 @@ function CodexPage({ renderFactorySlot } = {}) {
           }
           const trackedAfterResponse = activeTurnIdsRef.current.get(threadId) || ''
           if (startedTurnStatus === 'inProgress') {
-            if (canTrack) rememberThreadActivityStatus(threadId, 'active')
+            if (canTrack) rememberThreadActivityStatus(threadId, threadStatusWithType(liveThreadStatusesRef.current.get(threadId), 'active'))
           } else if (trackedAfterResponse === '' || trackedAfterResponse === startedTurnId) {
             if (trackedAfterResponse === startedTurnId) {
               trackActiveTurn(threadId, '')
@@ -7638,7 +7681,7 @@ function CodexPage({ renderFactorySlot } = {}) {
         const revisionAfterResponse = activeTurnRevisionsRef.current.get(threadId) || 0
         if (startedTurnStatus === 'inProgress') {
           if (trackedAfterResponse === '' && revisionAfterResponse === turnStartRevision) {
-            rememberThreadActivityStatus(threadId, 'active')
+            rememberThreadActivityStatus(threadId, threadStatusWithType(liveThreadStatusesRef.current.get(threadId), 'active'))
           }
         } else if (trackedAfterResponse === '' && revisionAfterResponse === turnStartRevision) {
           rememberThreadActivityStatus(threadId, 'idle')
@@ -8574,7 +8617,8 @@ function CodexPage({ renderFactorySlot } = {}) {
     const trackedTurnId = activeTurnIdsRef.current.get(thread.id) || ''
     const busy = threadBusyState(thread, trackedTurnId, submittingThreadIdsRef.current.has(thread.id))
     if (busy) {
-      const waitingKind = waitingRequestKind(pending, thread.id)
+      const liveThreadStatus = liveThreadStatusesRef.current.get(thread.id)
+      const waitingKind = waitingThreadKind(pending, thread.id, liveThreadStatus !== undefined ? liveThreadStatus : thread.status)
       const activeStatus = activeTurnModelStatus({
         connected: Boolean(statusRef.current && statusRef.current.connected),
         threadId: thread.id,
@@ -8619,14 +8663,39 @@ function CodexPage({ renderFactorySlot } = {}) {
     }
     return counts
   }, [pending])
+  const statusWaitingKinds = useMemo(() => {
+    const candidates = new Map()
+    const addCandidate = (thread) => {
+      if (!thread || typeof thread.id !== 'string' || thread.id === '') return
+      const existing = candidates.get(thread.id)
+      if (!existing || (thread.updatedAt || 0) > (existing.updatedAt || 0)) candidates.set(thread.id, thread)
+    }
+    for (const thread of threads) addCandidate(thread)
+    for (const thread of serverSearchResults) addCandidate(thread)
+    const kinds = new Map()
+    for (const thread of candidates.values()) {
+      const liveStatus = liveThreadStatusesRef.current.get(thread.id)
+      const kind = waitingKindForStatus(liveStatus !== undefined ? liveStatus : thread.status)
+      if (kind !== '') kinds.set(thread.id, kind)
+    }
+    return kinds
+  }, [threads, serverSearchResults, threadActivityVersion])
+  const pendingExtraCount = useMemo(() => {
+    let count = 0
+    for (const id of statusWaitingKinds.keys()) {
+      if (!pendingThreadCounts.has(id)) count += 1
+    }
+    return count
+  }, [statusWaitingKinds, pendingThreadCounts])
+  const pendingIndicatorCount = pending.length + pendingExtraCount
   const pendingThreads = useMemo(
     () => filteredThreads
-      .filter((t) => pendingThreadCounts.has(t.id))
+      .filter((t) => pendingThreadCounts.has(t.id) || statusWaitingKinds.has(t.id))
       .sort((a, b) => (Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id))) || compareSearchThreads(a, b, effectiveThreadSort)),
-    [filteredThreads, pendingThreadCounts, pinnedSet, effectiveThreadSort])
+    [filteredThreads, pendingThreadCounts, statusWaitingKinds, pinnedSet, effectiveThreadSort])
   const nonPendingThreads = useMemo(
-    () => filteredThreads.filter((t) => !pendingThreadCounts.has(t.id)),
-    [filteredThreads, pendingThreadCounts])
+    () => filteredThreads.filter((t) => !pendingThreadCounts.has(t.id) && !statusWaitingKinds.has(t.id)),
+    [filteredThreads, pendingThreadCounts, statusWaitingKinds])
   const pinnedThreads = useMemo(
     () => nonPendingThreads.filter((t) => pinnedSet.has(t.id)).sort((a, b) => compareSearchThreads(a, b, effectiveThreadSort)),
     [nonPendingThreads, pinnedSet, effectiveThreadSort])
@@ -8923,13 +8992,20 @@ function CodexPage({ renderFactorySlot } = {}) {
           searchDatesInvalid ? h('div', { id: 'cdx-search-date-error', className: 'cdx-search-date-error', role: 'alert' }, '起始日期不能晚于结束日期。') : null) : null,
         h('div', { className: 'cdx-status-line', title: status && status.url ? status.url : '' },
           h(StatusDot, { status }), connectionText(status)),
-        !archivedView && pending.length > 0 ? h('button', {
+        !archivedView && pendingIndicatorCount > 0 ? h('button', {
           type: 'button', className: 'cdx-pending-hint',
           onClick: () => {
+            if (pending.length === 0) {
+              const firstWaiting = pendingThreads[0] || threads.find((thread) => statusWaitingKinds.has(thread.id))
+              if (firstWaiting) {
+                void openThread(firstWaiting.id)
+                return
+              }
+            }
             if (pane === 'list') forceScrollRef.current = true
             setPane('chat')
           },
-        }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pending.length}`) : null),
+        }, h(P.StateDot, { state: 'warning', size: 10 }), `待处理请求 ${pendingIndicatorCount}`) : null),
       h('div', { className: 'cdx-list' },
         archivedView ? h('div', { className: 'cdx-archived-view' },
           h('div', { className: 'cdx-archived-head' },
@@ -8966,6 +9042,7 @@ function CodexPage({ renderFactorySlot } = {}) {
           h('div', { className: 'cdx-group' }, group.label),
           group.items.map((thread) => {
             const pendingCount = pendingThreadCounts.get(thread.id) || 0
+            const statusWaitingKind = statusWaitingKinds.get(thread.id) || ''
             const pinned = pinnedSet.has(thread.id)
             const liveStatus = liveThreadStatusesRef.current.get(thread.id)
             const running = resolveThreadRunning(thread, liveStatus, submittingThreadIdsRef.current.has(thread.id))
@@ -8990,7 +9067,8 @@ function CodexPage({ renderFactorySlot } = {}) {
                       ? h('mark', { key: `search-mark-${index}` }, part.text)
                       : part.text)) : null,
                   h('span', { className: 'cdx-thread-meta' },
-                    pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
+                    pendingCount > 0 ? h('span', { className: 'cdx-thread-pending', role: 'img', title: `有待处理请求（${pendingCount}）`, 'aria-label': `有待处理请求（${pendingCount}）` }, h(P.StateDot, { state: 'warning', size: 10 }))
+                      : statusWaitingKind !== '' ? h('span', { className: 'cdx-thread-pending', role: 'img', title: statusWaitingKind === 'input' ? '等待你的回答' : '等待你的审批', 'aria-label': statusWaitingKind === 'input' ? '等待你的回答' : '等待你的审批' }, h(P.StateDot, { state: 'warning', size: 10 })) : null,
                     thread.model ? h('span', null, thread.model) : null,
                     running ? h('span', { className: 'cdx-thread-activity' },
                       h('span', { className: 'cdx-thread-spinner', 'aria-hidden': 'true' }, h(P.IconLoadingOutlineRegular, { size: 12 })),
