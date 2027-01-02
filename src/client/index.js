@@ -2382,6 +2382,37 @@ function formatRelative(seconds) {
   return `${Math.floor(diff / (86400 * 30))}个月`
 }
 
+const THREAD_QUERY_PARAM = 'thread'
+
+function threadIdFromSearch(search = '') {
+  try {
+    const value = new URLSearchParams(typeof search === 'string' ? search : '').get(THREAD_QUERY_PARAM)
+    const id = value === null ? '' : value.trim()
+    return id === '' ? null : id
+  } catch {
+    return null
+  }
+}
+
+function threadUrlWithId(href, threadId) {
+  const id = typeof threadId === 'string' ? threadId.trim() : ''
+  try {
+    const url = new URL(typeof href === 'string' ? href : '')
+    if (id === '') url.searchParams.delete(THREAD_QUERY_PARAM)
+    else url.searchParams.set(THREAD_QUERY_PARAM, id)
+    return url.href
+  } catch {
+    return id === '' ? '/' : `/?${THREAD_QUERY_PARAM}=${encodeURIComponent(id)}`
+  }
+}
+
+function replaceThreadLocation(threadId) {
+  if (typeof window === 'undefined' || !window || !window.history || typeof window.history.replaceState !== 'function') return
+  let href = ''
+  try { href = window.location && typeof window.location.href === 'string' ? window.location.href : '' } catch { href = '' }
+  try { window.history.replaceState(null, '', threadUrlWithId(href, threadId)) } catch { /* 地址栏不可写时仍可切换会话 */ }
+}
+
 function groupThreads(threads) {
   const now = Math.floor(Date.now() / 1000)
   const groups = [
@@ -5553,6 +5584,13 @@ function CodexPage({ renderFactorySlot } = {}) {
   const collabModesRef = useRef([])
   const [selectedId, setSelectedId] = useState(null)
   const selectedIdRef = useRef(null)
+  const requestedThreadIdRef = useRef(undefined)
+  if (requestedThreadIdRef.current === undefined) {
+    requestedThreadIdRef.current = typeof window !== 'undefined' && window && window.location
+      ? threadIdFromSearch(window.location.search)
+      : null
+  }
+  const initialThreadAttemptedRef = useRef(false)
   const [activeThread, setActiveThread] = useState(null)
   const activeThreadRef = useRef(null)
   const [loadingThread, setLoadingThread] = useState(false)
@@ -7280,6 +7318,9 @@ function CodexPage({ renderFactorySlot } = {}) {
       newCwdRef.current = workspaceStartCwd
       setNewCwd(workspaceStartCwd)
     }
+    initialThreadAttemptedRef.current = true
+    requestedThreadIdRef.current = null
+    replaceThreadLocation(null)
     selectedIdRef.current = null
     setSelectedId(null)
     setArchivedView(false)
@@ -7318,6 +7359,8 @@ function CodexPage({ renderFactorySlot } = {}) {
 
   const openThread = async (id, jumpQuery = '') => {
     if (!id || busy) return
+    requestedThreadIdRef.current = null
+    initialThreadAttemptedRef.current = true
     setArchivedView(false)
     const queryForJump = typeof jumpQuery === 'string' ? jumpQuery.trim() : ''
     if (queryForJump !== '') {
@@ -7372,6 +7415,19 @@ function CodexPage({ renderFactorySlot } = {}) {
       if (selectedIdRef.current === id) setLoadingThread(false)
     }
   }
+
+  useEffect(() => {
+    if (selectedId === null && requestedThreadIdRef.current !== null && !initialThreadAttemptedRef.current) return
+    replaceThreadLocation(selectedId)
+  }, [selectedId])
+
+  useEffect(() => {
+    if (!(status && status.connected) || busy) return
+    const requested = requestedThreadIdRef.current
+    if (!requested || initialThreadAttemptedRef.current) return
+    initialThreadAttemptedRef.current = true
+    void openThread(requested)
+  }, [status && status.connected, busy])
 
   const activeTurn = activeThread && Array.isArray(activeThread.turns) && activeThread.turns.length > 0
     ? activeThread.turns[activeThread.turns.length - 1] : null
