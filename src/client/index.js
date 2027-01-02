@@ -1701,12 +1701,14 @@ function openMediaInNewWindow(url) {
 
 const COPY_ERROR_PREFIX = '复制回复失败：'
 const COPY_ID_ERROR_PREFIX = '复制对话 ID 失败：'
+const COPY_LINK_ERROR_PREFIX = '复制对话链接失败：'
 const COPY_CWD_ERROR_PREFIX = '复制工作目录失败：'
 const COPY_MARKDOWN_ERROR_PREFIX = '复制对话为 Markdown 失败：'
 const DOWNLOAD_MARKDOWN_ERROR_PREFIX = '下载对话为 Markdown 失败：'
 const COPY_NOTICE_MS = 1800
 const COPY_THREAD_INFO = {
   id: { notice: '对话 ID 已复制。', errorPrefix: COPY_ID_ERROR_PREFIX },
+  link: { notice: '对话链接已复制。', errorPrefix: COPY_LINK_ERROR_PREFIX },
   cwd: { notice: '工作目录已复制。', errorPrefix: COPY_CWD_ERROR_PREFIX },
   markdown: { notice: '对话已复制为 Markdown。', errorPrefix: COPY_MARKDOWN_ERROR_PREFIX },
 }
@@ -5167,7 +5169,7 @@ function SettingsRow({ title, description, children, stacked, className }) {
     children ? h('div', { className: 'cdx-settings-row-control' }, children) : null)
 }
 
-function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyMarkdown, onDownloadMarkdown, thread, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyLink, onCopyCwd, cwd, onCopyMarkdown, onDownloadMarkdown, thread, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const hasCwd = typeof cwd === 'string' && cwd.trim() !== ''
   const markdown = open && thread ? threadCopyMarkdown(thread) : ''
@@ -5178,6 +5180,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyM
     { id: 'rename', label: '重命名', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconListPenOutlineRegular, { size: 16 })) },
     { id: 'fork', label: '分叉对话', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconBranchOutlineRegular, { size: 16 })) },
     { id: 'copyId', label: '复制对话 ID', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) },
+    { id: 'copyLink', label: '复制对话链接', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconLinkOutlineRegular, { size: 16 })) },
     ...(hasCwd ? [{ id: 'copyCwd', label: '复制工作目录', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconFolderCloseRegular, { size: 16 })) }] : []),
     ...(hasMarkdown ? [{ id: 'copyMarkdown', label: '复制对话为 Markdown', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) }] : []),
     ...(hasMarkdown ? [{ id: 'downloadMarkdown', label: '下载对话为 Markdown', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconDownloadOutlineRegular, { size: 16 })) }] : []),
@@ -5206,6 +5209,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyM
       else if (id === 'rename') onRename()
       else if (id === 'fork') onFork()
       else if (id === 'copyId') onCopyId()
+      else if (id === 'copyLink') onCopyLink()
       else if (id === 'copyCwd') onCopyCwd()
       else if (id === 'copyMarkdown') onCopyMarkdown(markdown)
       else if (id === 'downloadMarkdown') onDownloadMarkdown(markdown, threadTitle(thread))
@@ -8607,6 +8611,12 @@ function CodexPage({ renderFactorySlot } = {}) {
     }
   }
   const copyThreadId = () => copyThreadInfo('id', selectedIdRef.current)
+  const copyThreadLink = () => {
+    const id = selectedIdRef.current
+    if (typeof id !== 'string' || id === '') return undefined
+    const href = typeof window !== 'undefined' && window && window.location ? window.location.href : ''
+    return copyThreadInfo('link', threadUrlWithId(href, id))
+  }
   const copyThreadCwd = () => copyThreadInfo('cwd', activeThread && typeof activeThread.cwd === 'string' ? activeThread.cwd.trim() : '')
   const copyThreadMarkdown = (markdown) => copyThreadInfo('markdown', markdown)
   const downloadThreadMarkdown = (markdown, title) => {
@@ -9258,6 +9268,7 @@ function CodexPage({ renderFactorySlot } = {}) {
               onRename: () => setRenameOpen(true),
               onFork: () => { void forkThread() },
               onCopyId: () => { void copyThreadId() },
+              onCopyLink: () => { void copyThreadLink() },
               onCopyCwd: () => { void copyThreadCwd() },
               cwd: activeThread.cwd,
               onCopyMarkdown: (value) => { void copyThreadMarkdown(value) },
