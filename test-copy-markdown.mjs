@@ -15,7 +15,7 @@ assert.ok(recordStart >= 0 && recordEnd > recordStart, 'record helper block must
 assert.ok(presentationStart >= 0 && presentationEnd > presentationStart, 'user message presentation block must exist in client source')
 assert.ok(finalStart >= 0 && finalEnd > finalStart, 'thread copy helper block must exist in client source')
 const snippet = source.slice(recordStart, recordEnd) + '\n' + source.slice(presentationStart, presentationEnd) + '\n' + source.slice(finalStart, finalEnd) + `
-globalThis.__copyMarkdownApi = { threadCopyMarkdown }
+globalThis.__copyMarkdownApi = { threadCopyMarkdown, threadMarkdownFilename }
 `
 const context = {}
 vm.runInNewContext(snippet, context, { filename: 'client-copy-markdown-helpers.js' })
@@ -136,4 +136,30 @@ test('threadCopyMarkdown: returns empty for invalid or textless threads, falls b
   const before = JSON.parse(JSON.stringify(sample))
   assert.equal(api.threadCopyMarkdown(sample), '# 保留\n\n> 原始内容\n> 第二行\n\n回复\n')
   assert.deepEqual(sample, before)
+})
+
+test('threadMarkdownFilename: sanitizes unsafe filename characters, reserved names and length', () => {
+  assert.equal(api.threadMarkdownFilename('导出/下载测试?'), '导出 下载测试.md')
+  assert.equal(api.threadMarkdownFilename('  年度  总结: Q3?  '), '年度 总结 Q3.md')
+  assert.equal(api.threadMarkdownFilename('a\\b|c<d>e"f*g/h:i.j'), 'a b c d e f g h i.j.md')
+  assert.equal(api.threadMarkdownFilename('a\nb\tc\u0000d'), 'a b c d.md')
+  assert.equal(api.threadMarkdownFilename('report...   '), 'report.md')
+  assert.equal(api.threadMarkdownFilename('   '), '未命名对话.md')
+  assert.equal(api.threadMarkdownFilename('///'), '未命名对话.md')
+  assert.equal(api.threadMarkdownFilename(null), '未命名对话.md')
+  assert.equal(api.threadMarkdownFilename(42), '未命名对话.md')
+  assert.equal(api.threadMarkdownFilename('CON'), '_CON.md')
+  assert.equal(api.threadMarkdownFilename('con.txt'), '_con.txt.md')
+  assert.equal(api.threadMarkdownFilename('Com1'), '_Com1.md')
+  assert.equal(api.threadMarkdownFilename('LPT9.log'), '_LPT9.log.md')
+  assert.equal(api.threadMarkdownFilename('console'), 'console.md')
+  assert.equal(api.threadMarkdownFilename('a'.repeat(85)), `${'a'.repeat(80)}.md`)
+  assert.equal(api.threadMarkdownFilename('😀'.repeat(82)), `${'😀'.repeat(80)}.md`)
+  assert.equal(api.threadMarkdownFilename(`${'a'.repeat(79)}...`), `${'a'.repeat(79)}.md`)
+  assert.equal(api.threadMarkdownFilename(`${'a'.repeat(79)}.b`), `${'a'.repeat(79)}.md`)
+  assert.equal(api.threadMarkdownFilename(`${'a'.repeat(79)} b`), `${'a'.repeat(79)}.md`)
+  assert.equal(api.threadMarkdownFilename(`${'.'.repeat(80)}x`), '未命名对话.md')
+  assert.equal(api.threadMarkdownFilename('CON.'), '_CON.md')
+  assert.equal(api.threadMarkdownFilename('con '), '_con.md')
+  assert.equal(api.threadMarkdownFilename('保留中文 与空格'), '保留中文 与空格.md')
 })

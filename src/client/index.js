@@ -1703,6 +1703,7 @@ const COPY_ERROR_PREFIX = '复制回复失败：'
 const COPY_ID_ERROR_PREFIX = '复制对话 ID 失败：'
 const COPY_CWD_ERROR_PREFIX = '复制工作目录失败：'
 const COPY_MARKDOWN_ERROR_PREFIX = '复制对话为 Markdown 失败：'
+const DOWNLOAD_MARKDOWN_ERROR_PREFIX = '下载对话为 Markdown 失败：'
 const COPY_NOTICE_MS = 1800
 const COPY_THREAD_INFO = {
   id: { notice: '对话 ID 已复制。', errorPrefix: COPY_ID_ERROR_PREFIX },
@@ -3216,6 +3217,23 @@ function threadCopyMarkdown(thread) {
   }
   if (blocks.length === 0) return ''
   return `# ${title}\n\n${blocks.join('\n\n')}\n`
+}
+
+function threadMarkdownFilename(title) {
+  const raw = typeof title === 'string' ? title : ''
+  let name = raw
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .trim()
+  if (name === '') name = '未命名对话'
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = `_${name}`
+  const chars = Array.from(name)
+  if (chars.length > 80) {
+    name = chars.slice(0, 80).join('').replace(/[. ]+$/g, '').trim()
+    if (name === '') name = '未命名对话'
+  }
+  return `${name}.md`
 }
 
 function badgeForStatus(status) {
@@ -5113,7 +5131,7 @@ function SettingsRow({ title, description, children, stacked, className }) {
     children ? h('div', { className: 'cdx-settings-row-control' }, children) : null)
 }
 
-function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyMarkdown, thread, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
+function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyMarkdown, onDownloadMarkdown, thread, onCompact, compactDisabled, onArchive, onDelete, onTogglePin, onToggleToolActivity, pinned, hideToolActivity, busy }) {
   const [open, setOpen] = useState(false)
   const hasCwd = typeof cwd === 'string' && cwd.trim() !== ''
   const markdown = open && thread ? threadCopyMarkdown(thread) : ''
@@ -5126,6 +5144,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyM
     { id: 'copyId', label: '复制对话 ID', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) },
     ...(hasCwd ? [{ id: 'copyCwd', label: '复制工作目录', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconFolderCloseRegular, { size: 16 })) }] : []),
     ...(hasMarkdown ? [{ id: 'copyMarkdown', label: '复制对话为 Markdown', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCopyOutlineRegular, { size: 16 })) }] : []),
+    ...(hasMarkdown ? [{ id: 'downloadMarkdown', label: '下载对话为 Markdown', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconDownloadOutlineRegular, { size: 16 })) }] : []),
     { id: 'compact', label: '压缩上下文', disabled: compactDisabled === true, icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconCompactOutlineRegular, { size: 16 })) },
     { id: 'archive', label: '归档', icon: h('span', { className: 'cdx-menu-icon' }, h(P.IconArchiveOutlineRegular, { size: 16 })) },
     { type: 'separator', id: 'sep-actions' },
@@ -5153,6 +5172,7 @@ function ThreadActionsMenu({ onRename, onFork, onCopyId, onCopyCwd, cwd, onCopyM
       else if (id === 'copyId') onCopyId()
       else if (id === 'copyCwd') onCopyCwd()
       else if (id === 'copyMarkdown') onCopyMarkdown(markdown)
+      else if (id === 'downloadMarkdown') onDownloadMarkdown(markdown, threadTitle(thread))
       else if (id === 'compact') onCompact()
       else if (id === 'archive') onArchive()
       else if (id === 'delete') onDelete()
@@ -8528,6 +8548,39 @@ function CodexPage({ renderFactorySlot } = {}) {
   const copyThreadId = () => copyThreadInfo('id', selectedIdRef.current)
   const copyThreadCwd = () => copyThreadInfo('cwd', activeThread && typeof activeThread.cwd === 'string' ? activeThread.cwd.trim() : '')
   const copyThreadMarkdown = (markdown) => copyThreadInfo('markdown', markdown)
+  const downloadThreadMarkdown = (markdown, title) => {
+    if (typeof markdown !== 'string' || markdown === '') return
+    let href = ''
+    let anchor = null
+    try {
+      if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof document === 'undefined') {
+        throw new Error('当前浏览器不支持文件下载')
+      }
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+      href = URL.createObjectURL(blob)
+      anchor = document.createElement('a')
+      anchor.href = href
+      anchor.download = threadMarkdownFilename(title)
+      anchor.style.display = 'none'
+      document.body.appendChild(anchor)
+      anchor.click()
+      if (typeof URL.revokeObjectURL === 'function') {
+        const objectUrl = href
+        setTimeout(() => {
+          try { URL.revokeObjectURL(objectUrl) } catch { /* 忽略已失效的对象地址 */ }
+        }, 0)
+      }
+      href = ''
+      setAlert((prev) => (typeof prev === 'string' && prev.startsWith(DOWNLOAD_MARKDOWN_ERROR_PREFIX) ? '' : prev))
+    } catch (error) {
+      setAlert(`${DOWNLOAD_MARKDOWN_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      if (anchor && anchor.parentNode) anchor.parentNode.removeChild(anchor)
+      if (href !== '' && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(href) } catch { /* 忽略已失效的对象地址 */ }
+      }
+    }
+  }
 
   const renderResponseActions = (thread, turn, item) => {
     const turnKey = `${thread.id}:${turn.id}`
@@ -9141,6 +9194,7 @@ function CodexPage({ renderFactorySlot } = {}) {
               onCopyCwd: () => { void copyThreadCwd() },
               cwd: activeThread.cwd,
               onCopyMarkdown: (value) => { void copyThreadMarkdown(value) },
+              onDownloadMarkdown: (value, title) => { downloadThreadMarkdown(value, title) },
               thread: activeThread,
               onCompact: () => { void compactThread() },
               compactDisabled: busy || turnRunning || forkingResponse !== null || activeTurn === null,
