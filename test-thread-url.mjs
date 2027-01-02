@@ -9,7 +9,7 @@ const helpersStart = source.indexOf("const THREAD_QUERY_PARAM = 'thread'")
 const helpersEnd = source.indexOf('function groupThreads(threads) {', helpersStart)
 assert.ok(helpersStart >= 0 && helpersEnd > helpersStart, 'thread URL helper block must exist in client source')
 const snippet = source.slice(helpersStart, helpersEnd) + `
-globalThis.__threadUrlApi = { threadIdFromSearch, threadUrlWithId, replaceThreadLocation }
+globalThis.__threadUrlApi = { threadIdFromSearch, threadUrlWithId, replaceThreadLocation, plainPrimaryClick }
 `
 const context = { URL, URLSearchParams }
 vm.runInNewContext(snippet, context, { filename: 'client-thread-url-helpers.js' })
@@ -71,4 +71,20 @@ test('threadUrlWithId and replaceThreadLocation: preserve other URL parts and fa
   assert.doesNotThrow(() => api.replaceThreadLocation('thread-3'))
   delete context.window
   assert.doesNotThrow(() => api.replaceThreadLocation('thread-3'))
+})
+
+test('plainPrimaryClick: accepts only unmodified, not-prevented primary clicks', () => {
+  assert.equal(api.plainPrimaryClick({ button: 0 }), true)
+  assert.equal(api.plainPrimaryClick({}), true)
+  assert.equal(api.plainPrimaryClick({ button: 0, detail: 0 }), true)
+  assert.equal(api.plainPrimaryClick({ button: 0, defaultPrevented: true }), false)
+  assert.equal(api.plainPrimaryClick({ button: 1 }), false)
+  assert.equal(api.plainPrimaryClick({ button: 2 }), false)
+  assert.equal(api.plainPrimaryClick({ button: 0, ctrlKey: true }), false)
+  assert.equal(api.plainPrimaryClick({ button: 0, metaKey: true }), false)
+  assert.equal(api.plainPrimaryClick({ button: 0, shiftKey: true }), false)
+  assert.equal(api.plainPrimaryClick({ button: 0, altKey: true }), false)
+  assert.equal(api.plainPrimaryClick({ button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false }), true)
+  assert.equal(api.plainPrimaryClick(null), false)
+  assert.equal(api.plainPrimaryClick(undefined), false)
 })

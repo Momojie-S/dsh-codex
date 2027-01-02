@@ -127,7 +127,7 @@ const CSS = `
 .cdx-thread:active { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
 .cdx-thread.selected { background:rgba(38,49,72,.06); }
 .cdx-thread.running { box-shadow:inset 2px 0 0 var(--dsw-alias-state-success-primary,#16a34a); }
-.cdx-thread-open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; min-height:42px; padding:7px 4px 7px 10px; border:none; border-radius:12px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.cdx-thread-open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; min-height:42px; padding:7px 4px 7px 10px; border:none; border-radius:12px; background:transparent; color:inherit; font:inherit; text-align:left; text-decoration:none; cursor:pointer; }
 .cdx-thread-pinbtn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:28px; height:28px; min-width:28px; margin-right:6px; padding:0; border:none; border-radius:8px; background:transparent; color:var(--dsw-alias-label-tertiary,#81858c); cursor:pointer; opacity:0; pointer-events:none; transition:opacity .12s ease, background .12s ease, color .12s ease; }
 .cdx-thread-pinbtn.pinned { opacity:1; pointer-events:auto; color:var(--dsw-alias-state-business-primary,#4176e6); }
 .cdx-thread:focus-within .cdx-thread-pinbtn { opacity:1; pointer-events:auto; }
@@ -2411,6 +2411,11 @@ function replaceThreadLocation(threadId) {
   let href = ''
   try { href = window.location && typeof window.location.href === 'string' ? window.location.href : '' } catch { href = '' }
   try { window.history.replaceState(null, '', threadUrlWithId(href, threadId)) } catch { /* 地址栏不可写时仍可切换会话 */ }
+}
+
+function plainPrimaryClick(event) {
+  if (!event || typeof event !== 'object' || event.defaultPrevented) return false
+  return (event.button ?? 0) === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
 }
 
 function groupThreads(threads) {
@@ -8963,6 +8968,7 @@ function CodexPage({ renderFactorySlot } = {}) {
     sidebarSwipeRef.current = null
     if (typeof swipe.detachFallback === 'function') swipe.detachFallback()
   }
+  const pageHref = typeof window !== 'undefined' && window && window.location ? window.location.href : ''
 
   return h('div', {
     className: `cdx-root${sidebarResizing ? ' resizing' : ''}`,
@@ -9162,11 +9168,16 @@ function CodexPage({ renderFactorySlot } = {}) {
               key: thread.id,
               className: `cdx-thread${thread.id === selectedId ? ' selected' : ''}${pinned ? ' pinned' : ''}${running ? ' running' : ''}`,
             },
-              h('button', {
-                type: 'button',
+              h('a', {
                 className: 'cdx-thread-open',
+                href: threadUrlWithId(pageHref, thread.id),
+                'aria-current': thread.id === selectedId ? 'page' : undefined,
                 'aria-busy': running ? 'true' : 'false',
-                onClick: () => { void openThread(thread.id, searchQuery) },
+                onClick: (event) => {
+                  if (!plainPrimaryClick(event)) return
+                  event.preventDefault()
+                  void openThread(thread.id, searchQuery)
+                },
                 title: threadTitle(thread),
               },
                 h('span', { className: 'cdx-thread-main' },
