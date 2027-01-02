@@ -6115,6 +6115,23 @@ function CodexPage({ renderFactorySlot } = {}) {
     sidebarSwipeRef.current = null
     if (swipe && typeof swipe.detachFallback === 'function') swipe.detachFallback()
   }, [])
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const cancelInterruptedGestures = () => {
+      if (sidebarDragRef.current) {
+        sidebarDragRef.current = null
+        setSidebarResizing(false)
+        saveSidebarPreferredWidth(sidebarStorageObject(), sidebarPreferredWidthRef.current)
+      }
+      const swipe = sidebarSwipeRef.current
+      if (swipe) {
+        sidebarSwipeRef.current = null
+        if (typeof swipe.detachFallback === 'function') swipe.detachFallback()
+      }
+    }
+    window.addEventListener('blur', cancelInterruptedGestures)
+    return () => window.removeEventListener('blur', cancelInterruptedGestures)
+  }, [])
   useEffect(() => { profilesRef.current = profiles }, [profiles])
   useEffect(() => { collabModesRef.current = collabModes }, [collabModes])
   useEffect(() => { if (pending.length === 0) setPendingCollapsed(false) }, [pending.length])
